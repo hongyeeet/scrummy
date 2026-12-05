@@ -659,6 +659,9 @@
     });
   }
 
+  // Backend reports mode 'gemini_live' (older builds sent 'gemini_4_live'); treat both as real Live audio.
+  function isLiveMode() { return S.wsMode === 'gemini_live' || S.wsMode === 'gemini_4_live'; }
+
   /* ==================== WEBSOCKET + WEBAUDIO (GEMINI 4 LIVE) ==================== */
   function connectWs(meetingId) {
     if (S.ws) S.ws.close();
@@ -677,7 +680,7 @@
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.type === 'status') {
-        S.wsMode = msg.mode || 'gemini_4_live';
+        S.wsMode = msg.mode || 'gemini_live';
         S.wsStatus = msg.message;
         rerender('meet');
         // Auto-start mic right when the call connects
@@ -722,7 +725,7 @@
   async function startMic() {
     if (S.recording) return;
     // If backend is running in Gemini 4 Live mode, stream raw 16kHz PCM audio
-    if (S.wsMode === 'gemini_4_live') {
+    if (isLiveMode()) {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 16000 } });
       const ctx = new AudioContext({ sampleRate: 16000 });
       const src = ctx.createMediaStreamSource(stream);
@@ -784,7 +787,7 @@
   function stopMic() {
     S.recording = false;
     if (S.speechRec) { try { S.speechRec.stop(); } catch (_) {} S.speechRec = null; }
-    if (S.ws && S.ws.readyState === WebSocket.OPEN && S.wsMode === 'gemini_4_live') {
+    if (S.ws && S.ws.readyState === WebSocket.OPEN && isLiveMode()) {
       S.ws.send(JSON.stringify({ type: 'audio_stream_end' }));
     }
     if (S.processor) { S.processor.disconnect(); S.processor = null; }
@@ -829,7 +832,7 @@
     } else if (act === 'end-meeting' && S.meetingId) {
       if (S.recording) stopMic();
       if (S.ws && S.ws.readyState === WebSocket.OPEN) {
-        if (S.wsMode === 'gemini_4_live') S.ws.send(JSON.stringify({ type: 'recap' }));
+        if (isLiveMode()) S.ws.send(JSON.stringify({ type: 'recap' }));
         S.ws.close();
       }
       const res = await api(`/api/meetings/${S.meetingId}/end`, { method: 'POST' });
@@ -852,7 +855,7 @@
         ? nextItem.prompt
         : 'What critical backlog item or blocker has not been addressed yet, and who owns it?';
       if (nextItem) nextItem.covered = true;
-      if (S.ws && S.ws.readyState === WebSocket.OPEN && S.wsMode === 'gemini_4_live') {
+      if (S.ws && S.ws.readyState === WebSocket.OPEN && isLiveMode()) {
         S.ws.send(JSON.stringify({ type: 'lead_next' }));
       } else {
         const res = await api(`/api/meetings/${S.meetingId}/ask`, { method: 'POST', body: JSON.stringify({ question: q }) });
