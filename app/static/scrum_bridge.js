@@ -12,23 +12,27 @@
   const S = {
     meetingId: null,
     ws: null,
-    wsStatus: 'No active meeting — click Start Meeting',
+    wsMode: 'idle',
+    wsStatus: 'Ready to call ScrumMaster Agent',
     recording: false,
     speaking: false,
     gateReason: 'silent_default',
     interim: '',
     agentReply: '',
+    meetTab: 'transcript', // 'transcript' | 'agenda'
     members: [],
     activeSpeaker: 'Auto',
     transcript: [],
     flags: [],
     graph: { nodes: [], edges: [], critical_path_ids: [], slack_min: null },
     coverage: null,
+    agendaItems: [],
     audioCtx: null,
     mediaStream: null,
     processor: null,
     playCtx: null,
     nextPlayTime: 0,
+    speechRec: null,
     // Memory F4+
     memVersion: 0,
     memDigest: '',
@@ -40,7 +44,7 @@
     diffHtml: '',
     ontology: { entities: [], triples: [], schema_counts: {}, stats: {} },
     ontologyTypeFilter: 'all',
-    selectedNodeInfo: 'Click any node in the graph to inspect owner, status, dependencies, and blockers.',
+    selectedNodeInfo: '',
   };
 
   function esc(str) {
@@ -65,26 +69,74 @@
   async function ensureInit() {
     if (!S.members.length) {
       try {
-        const [ctx, graph] = await Promise.all([api('/api/context'), api('/api/graph')]);
+        const [ctx, backlog] = await Promise.all([api('/api/context'), api('/api/backlog')]);
         S.members = ctx.members || [];
         S.memVersion = ctx.memory_version || 0;
-        S.graph = graph;
+        buildAgendaFromBacklog(ctx, backlog);
       } catch (e) {
         console.warn('ScrumBridge init skipped:', e);
       }
     }
   }
 
-  /* ==================== F2 MEETING ROOM ==================== */
+  function buildAgendaFromBacklog(ctx, backlog) {
+    const items = [];
+    (ctx.open_blockers || []).forEach((b) => {
+      items.push({
+        id: b.id,
+        kind: 'Blocker',
+        color: 'crit',
+        title: `Unblock: ${b.description}`,
+        owner: b.task_id,
+        prompt: `Scrum Master, walk the team through blocker ${b.id} (${b.description}) and ask who can unblock it.`,
+        covered: false,
+      });
+    });
+    const tasks = (ctx.tasks || []).filter((t) => t.status !== 'done');
+    const membersById = Object.fromEntries((ctx.members || []).map((m) => [m.id, m.name]));
+    tasks.forEach((t) => {
+      const owner = membersById[t.owner_id] || 'Unassigned';
+      items.push({
+        id: t.id,
+        kind: t.status.replace('_', ' '),
+        color: t.status === 'blocked' ? 'crit' : t.status === 'in_progress' ? 'hu' : 'me',
+        title: t.title,
+        owner,
+        prompt: `Scrum Master, ask ${owner} for a quick status update on "${t.title}" and check if anything is blocking it.`,
+        covered: false,
+      });
+    });
+    items.push({
+      id: 'agenda_recap',
+      kind: 'Wrap-up',
+      color: 'ok',
+      title: 'Confirm deadlines, decisions & next actions',
+      owner: 'All',
+      prompt: 'Scrum Master, summarize the key decisions, blockers, and deadlines we agreed on and check if anything was missed.',
+      covered: false,
+    });
+    S.agendaItems = items;
+  }
+
+  function syncAgendaCoverage() {
+    if (!S.coverage) return;
+    const discussed = new Set((S.coverage.discussed_tasks || []).map((t) => t.id));
+    S.agendaItems.forEach((item) => {
+      if (discussed.has(item.id)) item.covered = true;
+    });
+  }
+
+  /* ==================== F2 MEETING ROOM (VOICE-ONLY CALLING AGENT) ==================== */
   function renderMeeting() {
-    const statusText = !S.meetingId
-      ? 'Not started'
+    const inCall = !!S.meetingId;
+    const statusText = !inCall
+      ? 'Not in call'
       : S.speaking
-      ? `Interjecting (${S.gateReason})`
+      ? `Interjecting · ${S.gateReason}`
       : S.recording
-      ? 'Silent · listening (Gemini 4 Live)'
-      : 'Connected · silent by default';
-    const statusCol = !S.meetingId ? 'var(--mu)' : S.speaking ? 'var(--warn)' : 'var(--ok)';
+      ? 'Live call · silent by default'
+      : 'Connected · mic muted';
+    const statusCol = !inCall ? 'var(--mu)' : S.speaking ? 'var(--warn)' : S.recording ? 'var(--ok)' : 'var(--hu)';
 
     let seed = 3;
     const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -106,19 +158,45 @@
           .map((u) => {
             const ts = (u.timestamp || '').slice(11, 19);
             if (u.speaker_source === 'agent') {
-              return `<p class="agentline"><b>Scrum agent <span class="mo mu" style="font-weight:400">${ts}</span></b>${esc(u.text)}</p>`;
+              return `<p class="agentline"><b>ScrumMaster Agent <span class="mo mu" style="font-weight:400">${ts}</span></b>${esc(u.text)}</p>`;
             }
-            return `<p><b>${esc(u.speaker)} <span class="sb-tag">${esc(u.speaker_source || 'live')}</span> <span class="mo mu" style="font-weight:400">${ts}</span></b>${esc(u.text)}</p>`;
+            return `<p><b>${esc(u.speaker)} <span class="sb-tag">${esc(u.speaker_source || 'voice')}</span> <span class="mo mu" style="font-weight:400">${ts}</span></b>${esc(u.text)}</p>`;
           })
           .join('')
-      : `<p class="mu">Click <b>Start Meeting</b>, then speak (<em>"This is Ben speaking..."</em>), type a turn, or click <b>Load Sample Standup</b>.</p>`;
+      : `<p class="mu">Start the call and speak naturally. Introduce yourself (<em>"This is Ben speaking..."</em>) so the Scrum Master tags your turns in the live transcript.</p>`;
+
+    syncAgendaCoverage();
+    const agendaHtml = S.agendaItems.length
+      ? S.agendaItems
+          .map(
+            (item, idx) => `
+          <div class="sb-agenda-row${item.covered ? ' covered' : ''}">
+            <div class="sb-agenda-left">
+              <span class="mo mu">${idx + 1}.</span>
+              <div>
+                <div class="sb-agenda-title">${esc(item.title)}</div>
+                <div class="sb-agenda-meta">
+                  <span class="pl" style="--c:var(--${item.color})">${esc(item.kind)}</span>
+                  <span class="mu">Owner: <b>${esc(item.owner)}</b></span>
+                  ${item.covered ? '<span class="pl" style="--c:var(--ok)">Covered</span>' : '<span class="mu">Pending</span>'}
+                </div>
+              </div>
+            </div>
+            <button class="btn gh sb-xs" data-sb="agenda-lead" data-val="${esc(item.id)}" ${inCall ? '' : 'disabled'}>
+              Ask Agent to Lead
+            </button>
+          </div>`
+          )
+          .join('')
+      : `<p class="mu" style="padding:12px">Loading standup agenda from project backlog...</p>`;
 
     const buckets = [
-      { key: 'blocker', label: 'Blockers', color: 'crit' },
-      { key: 'dependency', label: 'Dependencies', color: 'warn' },
-      { key: 'deadline', label: 'Deadlines', color: 'ck' },
-      { key: 'decision', label: 'Decisions', color: 'me' },
+      { key: 'blocker', label: 'Blockers', color: 'crit', cls: 'sb-b-blocker', empty: 'No blockers flagged yet.' },
+      { key: 'dependency', label: 'Dependencies', color: 'warn', cls: 'sb-b-dep', empty: 'No dependencies flagged yet.' },
+      { key: 'deadline', label: 'Deadlines', color: 'ck', cls: 'sb-b-deadline', empty: 'No deadlines flagged yet.' },
+      { key: 'decision', label: 'Decisions', color: 'me', cls: 'sb-b-decision', empty: 'No decisions flagged yet.' },
     ];
+
     const railHtml = buckets
       .map((b) => {
         const items = S.flags.filter((f) => f.type === b.key && f.status !== 'dismissed');
@@ -126,152 +204,111 @@
           ? items
               .map(
                 (f) => `
-              <div class="it sb-flag" style="--c:var(--${b.color})">
+              <div class="sb-flag-card ${b.cls}">
                 <div class="sb-flag-top">
-                  <span><b>${esc(f.speaker)}</b> · ${esc(f.severity)} · p=${f.p}</span>
-                  <span class="mo mu">${f.auto ? 'AUTO' : f.status.toUpperCase()} · ${esc(f.model_used)}</span>
+                  <span><b>${esc(f.speaker)}</b> · <span class="sb-sev" style="--c:var(--${b.color})">${esc(f.severity)}</span> · p=${f.p}</span>
+                  <span class="mo mu">${f.auto ? 'AUTO' : f.status.toUpperCase()}</span>
                 </div>
-                <div>${esc(f.text)}</div>
+                <div class="sb-flag-body">${esc(f.text)}</div>
                 <div class="sb-flag-acts">
                   ${
                     f.status === 'proposed'
                       ? `<button class="btn gh sb-xs" data-sb="flag-confirm" data-val="${f.id}">Confirm</button>
                          <button class="btn gh sb-xs" data-sb="flag-dismiss" data-val="${f.id}">Dismiss</button>`
                       : f.auto
-                      ? `<button class="btn gh sb-xs" data-sb="flag-undo" data-val="${f.id}">Undo Auto</button>`
+                      ? `<button class="btn gh sb-xs" data-sb="flag-undo" data-val="${f.id}">Undo</button>`
                       : ''
                   }
                 </div>
               </div>`
               )
               .join('')
-          : `<div class="mu" style="font-size:12px;margin-bottom:8px">No ${b.label.toLowerCase()} flagged yet.</div>`;
-        return `<h5>${b.label} (${items.length})</h5>${cards}`;
+          : `<div class="sb-empty-flag">${b.empty}</div>`;
+        return `
+          <div class="sb-bucket ${b.cls}">
+            <div class="sb-bucket-head">
+              <span class="sb-bucket-title"><i class="dot" style="--c:var(--${b.color})"></i>${b.label}</span>
+              <span class="sb-bucket-cnt">${items.length}</span>
+            </div>
+            <div class="sb-bucket-body">${cards}</div>
+          </div>`;
       })
       .join('');
-
-    const missingHtml =
-      S.coverage && S.coverage.missing_tasks && S.coverage.missing_tasks.length
-        ? S.coverage.missing_tasks
-            .map(
-              (t) =>
-                `<div class="sb-cov-row"><span>${esc(t.title)}</span><span class="pl" style="--c:var(--hu)">${esc(t.owner)}</span></div>`
-            )
-            .join('')
-        : `<div class="mu" style="font-size:12px">Start a meeting to track backlog coverage.</div>`;
-
-    const slackTxt =
-      S.graph.slack_min !== null && S.graph.slack_min !== undefined
-        ? `Slack: ${S.graph.slack_min}m`
-        : 'Critical path ready';
 
     return `
       <div class="ttl">
         <div>
           <h2>Meeting Room</h2>
-          <span class="mu">Gemini 4 Live · Decision 1 · Gemini 4 Argon · ${esc(S.wsStatus)}</span>
+          <span class="mu">Gemini 4 Live Voice Agent · Decision 1 · Gemini 4 Argon · ${esc(S.wsStatus)}</span>
         </div>
         <div class="chips">
-          <span class="chip"><span class="dot" style="--c:var(--me)"></span><b>${slackTxt}</b></span>
-          <button class="btn" data-sb="start-meeting">${S.meetingId ? 'New Meeting' : 'Start Meeting'}</button>
-          <button class="btn gh" data-sb="end-meeting" ${S.meetingId ? '' : 'disabled'}>End &amp; Recap</button>
+          ${
+            !inCall
+              ? `<button class="btn" data-sb="start-call">Start Call (Gemini 4 Live)</button>`
+              : `<button class="btn gh" data-sb="lead-next">Lead Next Agenda Item</button>
+                 <button class="btn" style="background:var(--crit);border-color:var(--crit)" data-sb="end-meeting">End Call &amp; Recap</button>`
+          }
         </div>
       </div>
 
-      <div class="sb-meet-grid">
-        <!-- LEFT: Live Voice + Speaker Memory + Transcript -->
+      <div class="g2">
+        <!-- LEFT: Calling Agent + Live Transcript / Agenda Tabs -->
         <div class="stackv">
           <div class="pn stage">
             <div id="live-wave" class="wave${!S.recording ? ' off' : S.speaking ? ' alert' : ''}">${bars}</div>
-            <span class="chip" style="font-size:13px;color:${statusCol}">
+            <span class="chip" style="font-size:13.5px;color:${statusCol}">
               <span class="dot" style="--c:${statusCol}"></span>${esc(statusText)}
             </span>
             <div class="chips" style="justify-content:center">
-              <button class="btn${S.recording ? ' gh' : ''}" data-sb="toggle-mic" ${S.meetingId ? '' : 'disabled'}>
-                ${S.recording ? 'Stop Mic' : 'Connect Mic (Gemini 4 Live)'}
-              </button>
-              <button class="btn gh" data-sb="lead-next" ${S.meetingId ? '' : 'disabled'}>Lead Next Item</button>
+              ${
+                !inCall
+                  ? `<button class="btn" data-sb="start-call">Start Voice Call</button>`
+                  : `<button class="btn${S.recording ? ' gh' : ''}" data-sb="toggle-mic">
+                       ${S.recording ? 'Mute Mic' : 'Unmute Mic'}
+                     </button>
+                     <button class="btn gh" data-sb="lead-next">Ask Agent to Lead</button>`
+              }
             </div>
-          </div>
-
-          <div class="pn">
-            <div class="h">Speaker Memory <small>say "This is Ben speaking..." or click to switch</small></div>
-            <div class="chips" style="padding:10px 14px">${speakerChips}</div>
+            <div class="sb-speaker-inline">
+              <span class="mu" style="font-size:12px">Speaker Memory:</span>
+              <div class="chips">${speakerChips}</div>
+            </div>
+            ${S.agentReply ? `<div class="sb-reply" style="width:100%;text-align:left"><b>ScrumMaster Agent:</b> ${esc(S.agentReply)}</div>` : ''}
           </div>
 
           <div class="pn tr">
-            <div class="h">Live transcript <small>silent unless addressed or CRITICAL/HIGH p &ge; 0.90</small></div>
-            ${S.interim ? `<div class="sb-interim">Listening: ${esc(S.interim)}</div>` : ''}
-            <div id="sb-transcript-body" class="sb-scroll">${transcriptHtml}</div>
-            <div class="sb-dock">
-              <div class="sb-row">
-                <input id="sb-utt-in" type="text" placeholder='Type or speak: "This is Ben speaking, I am blocked on..."' ${S.meetingId ? '' : 'disabled'} />
-                <button class="btn" data-sb="send-utt" ${S.meetingId ? '' : 'disabled'}>Send</button>
-              </div>
-              <details class="sb-details">
-                <summary>Paste / Upload Standup Transcript (Fallback)</summary>
-                <textarea id="sb-bulk-in" rows="3" placeholder="Paste multi-line standup transcript..."></textarea>
-                <div class="chips">
-                  <button class="btn gh sb-xs" data-sb="load-sample">Load Sample Standup</button>
-                  <button class="btn sb-xs" data-sb="run-bulk" ${S.meetingId ? '' : 'disabled'}>Analyze Transcript</button>
-                </div>
-              </details>
-            </div>
-          </div>
-        </div>
-
-        <!-- CENTER: Live Knowledge Graph -->
-        <div class="stackv">
-          <div class="pn sb-graph-card">
             <div class="h">
-              <span>Live Knowledge Graph <small>Members · Tasks · Blockers · Decisions · Deadlines</small></span>
               <div class="chips">
-                <span class="pl" style="--c:var(--hu)">Task</span>
-                <span class="pl" style="--c:var(--crit)">Blocker</span>
-                <span class="pl" style="--c:var(--me)">Decision</span>
-                <span class="pl" style="--c:var(--warn)">Deadline</span>
+                <button class="fch${S.meetTab === 'transcript' ? ' on' : ''}" data-sb="meet-tab" data-val="transcript">
+                  Live Transcript (${S.transcript.length})
+                </button>
+                <button class="fch${S.meetTab === 'agenda' ? ' on' : ''}" data-sb="meet-tab" data-val="agenda">
+                  Agenda (${S.agendaItems.filter((a) => !a.covered).length} pending)
+                </button>
               </div>
+              <small>silent unless addressed or CRITICAL/HIGH</small>
             </div>
-            <div class="sb-svg-wrap">
-              <svg id="sb-kg-svg" viewBox="0 0 760 440"></svg>
-            </div>
-            <div id="sb-node-info" class="sb-inspector">${esc(S.selectedNodeInfo)}</div>
-          </div>
-
-          <div class="pn">
-            <div class="h">
-              <span>Ask Scrum Master &amp; Backlog Coverage</span>
-              <small>${S.coverage ? `${S.coverage.missing_count} undiscussed` : ''}</small>
-            </div>
-            <div style="padding:12px 14px;display:grid;gap:10px">
-              <div class="sb-row">
-                <input id="sb-ask-in" type="text" placeholder='Ask: "Who is blocking Cloud Run deploy?" or "What did we miss?"' ${S.meetingId ? '' : 'disabled'} />
-                <button class="btn" data-sb="ask-sm" ${S.meetingId ? '' : 'disabled'}>Ask</button>
-              </div>
-              ${S.agentReply ? `<div class="sb-reply"><b>ScrumMaster Agent:</b> ${esc(S.agentReply)}</div>` : ''}
-              <div>
-                <div class="mu" style="font-size:12px;margin-bottom:6px;font-weight:600">Undiscussed Backlog Tasks</div>
-                ${missingHtml}
-              </div>
-            </div>
+            ${S.interim ? `<div class="sb-interim">Listening: ${esc(S.interim)}</div>` : ''}
+            ${
+              S.meetTab === 'transcript'
+                ? `<div id="sb-transcript-body" class="sb-scroll" style="padding:12px 14px">${transcriptHtml}</div>`
+                : `<div class="sb-scroll" style="padding:10px 14px;display:grid;gap:8px">${agendaHtml}</div>`
+            }
           </div>
         </div>
 
-        <!-- RIGHT: Detected 4-Bucket Summary Rail -->
+        <!-- RIGHT: 4 Clearly Colour-Labeled Flag Buckets -->
         <div class="pn rail">
-          <div class="h">Detected <small>Decision 1 + Argon</small></div>
-          <div class="sb-scroll">${railHtml}</div>
+          <div class="h">Live Detected Flags <small>Decision 1 · colour-coded</small></div>
+          <div class="sb-buckets-stack">${railHtml}</div>
         </div>
       </div>`;
   }
 
   function mountMeeting() {
-    ensureInit().then(() => drawKnowledgeGraph('sb-kg-svg', S.graph));
-    drawKnowledgeGraph('sb-kg-svg', S.graph);
-    const uttIn = document.getElementById('sb-utt-in');
-    if (uttIn) uttIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleAction('send-utt'); });
-    const askIn = document.getElementById('sb-ask-in');
-    if (askIn) askIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleAction('ask-sm'); });
+    ensureInit().then(() => {
+      if (S.agendaItems.length && S.meetTab === 'agenda') rerender('meet');
+    });
   }
 
   /* ==================== F4+ SEMANTIC & ONTOLOGY MEMORY ==================== */
@@ -587,11 +624,24 @@
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${location.host}/ws/meeting/${meetingId}`);
     S.ws = ws;
-    ws.onopen = () => { S.wsStatus = `Connected (${meetingId})`; rerender('meet'); };
-    ws.onclose = () => { S.wsStatus = 'Disconnected'; rerender('meet'); };
+    ws.onopen = () => {
+      S.wsStatus = `Connected (${meetingId})`;
+      rerender('meet');
+    };
+    ws.onclose = () => {
+      S.wsStatus = 'Call disconnected';
+      S.wsMode = 'idle';
+      rerender('meet');
+    };
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
-      if (msg.type === 'status' || msg.type === 'error') {
+      if (msg.type === 'status') {
+        S.wsMode = msg.mode || 'gemini_4_live';
+        S.wsStatus = msg.message;
+        rerender('meet');
+        // Auto-start mic right when the call connects
+        if (!S.recording) startMic().catch((err) => { S.wsStatus = `Mic permission needed: ${err.message}`; rerender('meet'); });
+      } else if (msg.type === 'error') {
         S.wsStatus = msg.message;
         rerender('meet');
       } else if (msg.type === 'gate') {
@@ -603,7 +653,7 @@
         rerender('meet');
       } else if (msg.type === 'agent_transcript') {
         S.agentReply = msg.text;
-        S.transcript.push({ speaker: 'Scrum agent', speaker_source: 'agent', text: msg.text, timestamp: new Date().toISOString() });
+        S.transcript.push({ speaker: 'ScrumMaster Agent', speaker_source: 'agent', text: msg.text, timestamp: new Date().toISOString() });
         rerender('meet');
       } else if (msg.type === 'audio_out') {
         playPcm24k(msg.data);
@@ -624,40 +674,81 @@
       if (idx >= 0) S.flags[idx] = f; else S.flags.unshift(f);
     });
     if (data.knowledge_graph) S.graph = data.knowledge_graph;
-    if (data.coverage) S.coverage = data.coverage;
+    if (data.coverage) { S.coverage = data.coverage; syncAgendaCoverage(); }
     rerender('meet');
   }
 
   async function startMic() {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 16000 } });
-    const ctx = new AudioContext({ sampleRate: 16000 });
-    const src = ctx.createMediaStreamSource(stream);
-    const proc = ctx.createScriptProcessor(4096, 1, 1);
-    proc.onaudioprocess = (ev) => {
-      if (!S.recording || !S.ws || S.ws.readyState !== WebSocket.OPEN) return;
-      const f32 = ev.inputBuffer.getChannelData(0);
-      const i16 = new Int16Array(f32.length);
-      for (let i = 0; i < f32.length; i++) {
-        const v = Math.max(-1, Math.min(1, f32[i]));
-        i16[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+    if (S.recording) return;
+    // If backend is running in Gemini 4 Live mode, stream raw 16kHz PCM audio
+    if (S.wsMode === 'gemini_4_live') {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 16000 } });
+      const ctx = new AudioContext({ sampleRate: 16000 });
+      const src = ctx.createMediaStreamSource(stream);
+      const proc = ctx.createScriptProcessor(4096, 1, 1);
+      proc.onaudioprocess = (ev) => {
+        if (!S.recording || !S.ws || S.ws.readyState !== WebSocket.OPEN) return;
+        const f32 = ev.inputBuffer.getChannelData(0);
+        const i16 = new Int16Array(f32.length);
+        for (let i = 0; i < f32.length; i++) {
+          const v = Math.max(-1, Math.min(1, f32[i]));
+          i16[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+        }
+        const bytes = new Uint8Array(i16.buffer);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        S.ws.send(JSON.stringify({ type: 'audio_chunk', data: btoa(bin) }));
+      };
+      src.connect(proc);
+      proc.connect(ctx.destination);
+      S.mediaStream = stream; S.audioCtx = ctx; S.processor = proc; S.recording = true;
+      rerender('meet');
+      return;
+    }
+
+    // Local fallback when GEMINI_API_KEY is not yet set in .env: use Browser Web Speech API
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      S.wsStatus = 'Set GEMINI_API_KEY in .env for Gemini 4 Live voice (or use Chrome for mic fallback).';
+      rerender('meet');
+      return;
+    }
+    const rec = new SR();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = 'en-US';
+    rec.onresult = (event) => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const chunk = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          S.interim = '';
+          const sp = S.activeSpeaker === 'Auto' ? null : S.activeSpeaker;
+          if (S.ws && S.ws.readyState === WebSocket.OPEN) {
+            S.ws.send(JSON.stringify({ type: 'text_utterance', text: chunk.trim(), speaker: sp }));
+          }
+        } else {
+          interim += chunk;
+        }
       }
-      const bytes = new Uint8Array(i16.buffer);
-      let bin = '';
-      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-      S.ws.send(JSON.stringify({ type: 'audio_chunk', data: btoa(bin) }));
+      if (interim) { S.interim = interim; rerender('meet'); }
     };
-    src.connect(proc);
-    proc.connect(ctx.destination);
-    S.mediaStream = stream; S.audioCtx = ctx; S.processor = proc; S.recording = true;
+    rec.onend = () => { if (S.recording) { try { rec.start(); } catch (_) {} } };
+    rec.start();
+    S.speechRec = rec;
+    S.recording = true;
     rerender('meet');
   }
 
   function stopMic() {
     S.recording = false;
-    if (S.ws && S.ws.readyState === WebSocket.OPEN) S.ws.send(JSON.stringify({ type: 'audio_stream_end' }));
-    if (S.processor) S.processor.disconnect();
-    if (S.audioCtx) S.audioCtx.close();
-    if (S.mediaStream) S.mediaStream.getTracks().forEach((t) => t.stop());
+    if (S.speechRec) { try { S.speechRec.stop(); } catch (_) {} S.speechRec = null; }
+    if (S.ws && S.ws.readyState === WebSocket.OPEN && S.wsMode === 'gemini_4_live') {
+      S.ws.send(JSON.stringify({ type: 'audio_stream_end' }));
+    }
+    if (S.processor) { S.processor.disconnect(); S.processor = null; }
+    if (S.audioCtx) { S.audioCtx.close(); S.audioCtx = null; }
+    if (S.mediaStream) { S.mediaStream.getTracks().forEach((t) => t.stop()); S.mediaStream = null; }
     rerender('meet');
   }
 
@@ -679,19 +770,42 @@
 
   /* ==================== ACTION DISPATCHER ==================== */
   async function handleAction(act, val) {
-    if (act === 'start-meeting') {
+    if (act === 'start-call' || act === 'start-meeting') {
       await ensureInit();
       const data = await api('/api/meetings', { method: 'POST', body: JSON.stringify({ title: 'Live Sprint Standup' }) });
       S.meetingId = data.meeting.id;
       S.transcript = []; S.flags = []; S.agentReply = '';
       S.graph = data.knowledge_graph; S.coverage = data.coverage;
+      syncAgendaCoverage();
       connectWs(S.meetingId);
+      rerender('meet');
+    } else if (act === 'meet-tab') {
+      S.meetTab = val;
+      rerender('meet');
+    } else if (act === 'agenda-lead' && S.meetingId) {
+      const item = S.agendaItems.find((a) => a.id === val);
+      if (!item) return;
+      item.covered = true;
+      if (S.ws && S.ws.readyState === WebSocket.OPEN && S.wsMode === 'gemini_4_live') {
+        S.ws.send(JSON.stringify({ type: 'ask', text: item.prompt }));
+      } else {
+        const res = await api(`/api/meetings/${S.meetingId}/ask`, { method: 'POST', body: JSON.stringify({ question: item.prompt }) });
+        S.agentReply = res.answer;
+        S.transcript.push({ speaker: 'ScrumMaster Agent', speaker_source: 'agent', text: res.answer, timestamp: new Date().toISOString() });
+        if ('speechSynthesis' in window) {
+          try { window.speechSynthesis.speak(new SpeechSynthesisUtterance(res.answer)); } catch (_) {}
+        }
+      }
       rerender('meet');
     } else if (act === 'end-meeting' && S.meetingId) {
       if (S.recording) stopMic();
-      if (S.ws && S.ws.readyState === WebSocket.OPEN) S.ws.send(JSON.stringify({ type: 'recap' }));
+      if (S.ws && S.ws.readyState === WebSocket.OPEN) {
+        if (S.wsMode === 'gemini_4_live') S.ws.send(JSON.stringify({ type: 'recap' }));
+        S.ws.close();
+      }
       const res = await api(`/api/meetings/${S.meetingId}/end`, { method: 'POST' });
       S.agentReply = `Meeting Recap: ${res.summary.spoken_recap}`;
+      S.meetingId = null;
       rerender('meet');
     } else if (act === 'toggle-mic') {
       if (S.recording) stopMic(); else await startMic();
@@ -701,46 +815,22 @@
         await api(`/api/meetings/${S.meetingId}/speaker`, { method: 'POST', body: JSON.stringify({ speaker: val }) });
       }
       rerender('meet');
-    } else if (act === 'send-utt' && S.meetingId) {
-      const el = document.getElementById('sb-utt-in');
-      const text = (el?.value || '').trim();
-      if (!text) return;
-      el.value = '';
-      const speaker = S.activeSpeaker === 'Auto' ? null : S.activeSpeaker;
-      const res = await api(`/api/meetings/${S.meetingId}/utterance`, { method: 'POST', body: JSON.stringify({ text, speaker }) });
-      applyPipelineUpdate(res);
-    } else if (act === 'load-sample') {
-      const el = document.getElementById('sb-bulk-in');
-      if (el) el.value = SAMPLE_STANDUP;
-    } else if (act === 'run-bulk' && S.meetingId) {
-      const el = document.getElementById('sb-bulk-in');
-      const raw = (el?.value || '').trim();
-      if (!raw) return;
-      const res = await api(`/api/meetings/${S.meetingId}/transcript`, { method: 'POST', body: JSON.stringify({ transcript: raw }) });
-      (res.utterances || []).forEach((u) => S.transcript.push(u));
-      (res.flags_created || []).forEach((f) => S.flags.unshift(f));
-      if (res.active_speaker && res.active_speaker !== 'Unknown') S.activeSpeaker = res.active_speaker;
-      if (res.knowledge_graph) S.graph = res.knowledge_graph;
-      if (res.coverage) S.coverage = res.coverage;
-      rerender('meet');
-    } else if (act === 'ask-sm' && S.meetingId) {
-      const el = document.getElementById('sb-ask-in');
-      const q = (el?.value || '').trim();
-      if (!q) return;
-      el.value = '';
-      if (S.ws && S.ws.readyState === WebSocket.OPEN && S.recording) S.ws.send(JSON.stringify({ type: 'ask', text: q }));
-      const res = await api(`/api/meetings/${S.meetingId}/ask`, { method: 'POST', body: JSON.stringify({ question: q }) });
-      S.agentReply = res.answer;
-      S.transcript.push({ speaker: 'Scrum agent', speaker_source: 'agent', text: res.answer, timestamp: new Date().toISOString() });
-      rerender('meet');
     } else if (act === 'lead-next' && S.meetingId) {
-      if (S.ws && S.ws.readyState === WebSocket.OPEN && S.recording) S.ws.send(JSON.stringify({ type: 'lead_next' }));
-      const res = await api(`/api/meetings/${S.meetingId}/ask`, {
-        method: 'POST',
-        body: JSON.stringify({ question: 'What critical backlog item or blocker has not been addressed yet, and who owns it?' }),
-      });
-      S.agentReply = res.answer;
-      S.transcript.push({ speaker: 'Scrum agent', speaker_source: 'agent', text: res.answer, timestamp: new Date().toISOString() });
+      const nextItem = S.agendaItems.find((a) => !a.covered);
+      const q = nextItem
+        ? nextItem.prompt
+        : 'What critical backlog item or blocker has not been addressed yet, and who owns it?';
+      if (nextItem) nextItem.covered = true;
+      if (S.ws && S.ws.readyState === WebSocket.OPEN && S.wsMode === 'gemini_4_live') {
+        S.ws.send(JSON.stringify({ type: 'lead_next' }));
+      } else {
+        const res = await api(`/api/meetings/${S.meetingId}/ask`, { method: 'POST', body: JSON.stringify({ question: q }) });
+        S.agentReply = res.answer;
+        S.transcript.push({ speaker: 'ScrumMaster Agent', speaker_source: 'agent', text: res.answer, timestamp: new Date().toISOString() });
+        if ('speechSynthesis' in window) {
+          try { window.speechSynthesis.speak(new SpeechSynthesisUtterance(res.answer)); } catch (_) {}
+        }
+      }
       rerender('meet');
     } else if (act === 'flag-confirm' || act === 'flag-dismiss' || act === 'flag-undo') {
       const sub = act.replace('flag-', '');
