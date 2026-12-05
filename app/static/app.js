@@ -1128,10 +1128,14 @@
   const VIEWS = {
     home: renderHome,
     team: renderTeam,
-    meet: renderMeeting,
-    mem: renderMemory,
+    meet: () => (window.ScrumBridge ? window.ScrumBridge.renderMeeting() : renderMeeting()),
+    mem: () => (window.ScrumBridge ? window.ScrumBridge.renderMemory() : renderMemory()),
     agents: renderAgents,
     check: renderChecker,
+  };
+
+  window.__scrummyRerender = (targetPage) => {
+    if (!targetPage || UI.page === targetPage) render();
   };
 
   function render() {
@@ -1153,6 +1157,10 @@
     UI.lastPage = UI.page;
     renderOverlay();
     syncWaveLoop();
+    if (window.ScrumBridge) {
+      if (UI.page === 'meet') window.ScrumBridge.mountMeeting();
+      if (UI.page === 'mem') window.ScrumBridge.mountMemory();
+    }
   }
 
   /* ---------- Board Dependency Hover Highlighting & Banner ---------- */
