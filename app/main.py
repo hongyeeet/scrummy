@@ -17,7 +17,7 @@ from app.config import get_settings
 from app.memory import SharedMemory
 from app.routers.meeting_routes import router as meeting_router
 from app.routers.memory_routes import router as memory_router
-from app.seed import seed_if_empty
+from app.seed import seed_if_empty, sync_board_to_store
 from app.store import get_store
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -26,7 +26,7 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    seed_if_empty(get_store())
+    sync_board_to_store(get_store(), STATE)
     yield
 
 
@@ -504,6 +504,7 @@ def create_task(payload: TaskCreate) -> dict[str, Any]:
             dep_task["blocks"].append(task_id)
 
     STATE["tasks"].insert(0, task)
+    sync_board_to_store(get_store(), STATE)
     _append_memory("progress", "human", f"Created {task_id} · {task['title']} ({assignee})")
     return {"task": task, "state": STATE}
 
@@ -537,6 +538,7 @@ def update_task(task_id: str, payload: TaskUpdate) -> dict[str, Any]:
 
     if changes:
         task["actor"] = "human"
+        sync_board_to_store(get_store(), STATE)
         entry_type = "blocker" if (payload.blocked is True) else "progress"
         _append_memory(entry_type, "human", f"{task_id} ({task['title']}): {', '.join(changes)}")
 
