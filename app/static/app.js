@@ -31,6 +31,13 @@
     { key: 'done', label: 'Done' },
   ];
 
+  const COL_STATUS = {
+    todo: 'to-do',
+    in_progress: 'in progress',
+    review: 'review',
+    done: 'done',
+  };
+
   const TYPE_COLORS = {
     decision: 'acc',
     blocker: 'crit',
@@ -320,7 +327,6 @@
 
   function renderHome() {
     const blockers = DATA.tasks.filter((t) => t.blocked);
-    const d = DATA.sprint.digest;
 
     const boardCols = COLUMNS.map((col) => {
       const items = DATA.tasks.filter((t) => t.column === col.key);
@@ -372,12 +378,8 @@
           <span>Board <small>drag cards between columns · hover to highlight dependencies</small></span>
           <small>3px left strip = last actor</small>
         </div>
+        <div class="dep-banner" id="dep-banner" aria-live="polite">${depBannerIdleHtml()}</div>
         <div class="board" id="kanban-board">${boardCols}</div>
-      </div>
-
-      <div class="pn digest">
-        <div class="h">Latest Argon digest <small>#${d.number} · ${esc(d.age)}</small></div>
-        <p style="margin:0;font-size:14px">${esc(d.summary)}</p>
       </div>`;
   }
 
@@ -1141,6 +1143,7 @@
       renderSidebar() +
       renderTopbar() +
       `<main class="main${UI.page === 'home' ? ' home-locked' : ''}">${VIEWS[UI.page]()}</main>`;
+    hoveredTaskId = null;
     if (UI.lastPage === UI.page) {
       const m = app.querySelector('.main');
       if (m) m.scrollTop = prevScroll;
@@ -1152,19 +1155,88 @@
     syncWaveLoop();
   }
 
-  /* ---------- Board Dependency Hover Highlighting ---------- */
+  /* ---------- Board Dependency Hover Highlighting & Banner ---------- */
+  function depBannerIdleHtml() {
+    return `
+      <span class="dep-banner-idle">
+        <span class="dep-banner-hint">Hover over a task card to trace dependencies:</span>
+        <span class="dep-legend"><i class="dep-swatch focus"></i>Hovered</span>
+        <span class="dep-legend"><i class="dep-swatch up"></i>Needs first (depends on)</span>
+        <span class="dep-legend"><i class="dep-swatch down"></i>Waiting on this (blocks)</span>
+      </span>`;
+  }
+
+  function formatTaskRef(taskId, variant) {
+    const t = DATA?.tasks?.find((item) => item.id === taskId);
+    const status = t ? COL_STATUS[t.column] || t.column : null;
+    const statusHtml = status ? ` <span class="dep-st">(${esc(status)})</span>` : '';
+    return `<span class="dep-ref ${variant}"><b>${esc(taskId)}</b>${statusHtml}</span>`;
+  }
+
+  function joinRefs(items) {
+    if (items.length <= 1) return items[0] || '';
+    if (items.length === 2) return `${items[0]} and ${items[1]}`;
+    return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+  }
+
+  function depBannerTaskHtml(task) {
+    const selfRef = formatTaskRef(task.id, 'focus');
+    const upIds = task.dependsOn || [];
+    const downIds = task.blocks || [];
+    const upRefs = upIds.map((id) => formatTaskRef(id, 'up'));
+    const downRefs = downIds.map((id) => formatTaskRef(id, 'down'));
+    const isDone = task.column === 'done';
+
+    let sentence;
+    if (upRefs.length && downRefs.length) {
+      sentence = isDone
+        ? `${selfRef} depended on ${joinRefs(upRefs)} and has unblocked ${joinRefs(downRefs)}.`
+        : `${selfRef} depends on ${joinRefs(upRefs)} and blocks ${joinRefs(downRefs)}.`;
+    } else if (upRefs.length) {
+      sentence = isDone
+        ? `${selfRef} depended on ${joinRefs(upRefs)} and has no downstream tasks waiting on it.`
+        : `${selfRef} depends on ${joinRefs(upRefs)} and does not block any other tasks.`;
+    } else if (downRefs.length) {
+      sentence = isDone
+        ? `${selfRef} has no upstream dependencies and has unblocked ${joinRefs(downRefs)}.`
+        : `${selfRef} has no upstream dependencies and blocks ${joinRefs(downRefs)}.`;
+    } else {
+      sentence = `${selfRef} has no upstream dependencies and does not block any other tasks.`;
+    }
+
+    return `<span class="dep-banner-text">${sentence}</span>`;
+  }
+
+  let hoveredTaskId = null;
+
   function clearDepHighlight() {
+    if (!hoveredTaskId) return;
+    hoveredTaskId = null;
     document.querySelectorAll('#kanban-board .card').forEach((el) => {
       el.classList.remove('dep-focus', 'dep-up', 'dep-down', 'dep-fade');
     });
+    const banner = document.getElementById('dep-banner');
+    if (banner) {
+      banner.classList.remove('is-active');
+      banner.innerHTML = depBannerIdleHtml();
+    }
   }
 
   function highlightDeps(taskId) {
+    if (hoveredTaskId === taskId) return;
     const task = DATA?.tasks?.find((t) => t.id === taskId);
     if (!task) return;
+    hoveredTaskId = taskId;
+
+    const banner = document.getElementById('dep-banner');
+    if (banner) {
+      banner.classList.add('is-active');
+      banner.innerHTML = depBannerTaskHtml(task);
+    }
+
     const up = new Set(task.dependsOn || []);
     const down = new Set(task.blocks || []);
-    if (!up.size && !down.size) return;
+    const hasLinks = up.size > 0 || down.size > 0;
 
     document.querySelectorAll('#kanban-board .card').forEach((el) => {
       const id = el.dataset.task;
@@ -1172,7 +1244,7 @@
       if (id === taskId) el.classList.add('dep-focus');
       else if (up.has(id)) el.classList.add('dep-up');
       else if (down.has(id)) el.classList.add('dep-down');
-      else el.classList.add('dep-fade');
+      else if (hasLinks) el.classList.add('dep-fade');
     });
   }
 
