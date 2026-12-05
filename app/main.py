@@ -7,12 +7,19 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
+from app.feature1 import (
+    ProfileUpdateRequest,
+    active_engine_name,
+    analyze_teammate_profile,
+    extract_text_from_upload,
+    solve_even_todo_assignment,
+)
 from app.mcp_server import build_mcp_http_app, mcp_server
 from app.routers.chat_routes import router as chat_router
 from app.routers.mcp_routes import router as mcp_router
@@ -23,6 +30,7 @@ from app.state import (
     DEFAULT_COL_PROGRESS,
     STATE,
     append_memory,
+    ensure_person_f1_fields,
     next_task_id,
     now_hhmm,
     rebuild_fit_matrix,
@@ -32,12 +40,14 @@ from app.state import (
 from app.store import get_store
 
 BASE_DIR = Path(__file__).resolve().parent
+ROOT_DIR = BASE_DIR.parent
 STATIC_DIR = BASE_DIR / "static"
 settings = get_settings()
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    rebuild_fit_matrix(reanalyze_profiles=False)
     sync_board_to_store(get_store(), STATE)
     async with mcp_server.session_manager.run():
         yield
@@ -67,7 +77,7 @@ app.include_router(mcp_router)
 app.mount("/mcp", build_mcp_http_app())
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
-
+rebuild_fit_matrix(reanalyze_profiles=False)
 class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=140)
     column: Literal["todo", "in_progress", "review", "done"] = "todo"
@@ -89,7 +99,9 @@ class TaskUpdate(BaseModel):
 
 class OverrideCreate(BaseModel):
     initials: str = Field(min_length=1, max_length=4)
-    title: str = Field(min_length=1, max_length=160)
+    title: str = Field(default="", max_length=160)
+    taskId: str | None = None
+    newAssignee: str | None = None
     reason: str = Field(min_length=1, max_length=240)
 
 
@@ -185,6 +197,7 @@ def update_task(task_id: str, payload: TaskUpdate) -> dict[str, Any]:
 
     if changes:
         task["actor"] = "human"
+        rebuild_fit_matrix()
         entry_type = "blocker" if (payload.blocked is True) else "progress"
         sync_state_to_store(replace_workspace=False)
         append_memory(entry_type, "human", f"{task_id} ({task['title']}): {', '.join(changes)}", refs=[task_id])
@@ -192,21 +205,124 @@ def update_task(task_id: str, payload: TaskUpdate) -> dict[str, Any]:
     return {"task": task, "state": STATE}
 
 
+@app.put("/api/team/members/{initials}/profile")
+def update_member_profile(initials: str, payload: ProfileUpdateRequest) -> dict[str, Any]:
+    person = next((p for p in STATE["people"] if p["initials"].upper() == initials.upper()), None)
+    if not person:
+        raise HTTPException(status_code=404, detail="Teammate not found")
+    ensure_person_f1_fields(person)
+    person["bio"] = payload.bio.strip()
+    if payload.maxPoints is not None:
+        person["maxPoints"] = payload.maxPoints
+    analyze_teammate_profile(person)
+    rebuild_fit_matrix()
+    sync_state_to_store(replace_workspace=False)
+    append_memory(
+        "profile",
+        "human",
+        f"Updated {person['name']}'s profile; extracted {', '.join(person['skills'][:3]) or 'background'}",
+        source="ui:team_matching",
+    )
+    return {"member": person, "state": STATE}
+
+
+@app.post("/api/team/members/{initials}/upload")
+async def upload_member_resume(initials: str, file: UploadFile = File(...)) -> dict[str, Any]:
+    person = next((p for p in STATE["people"] if p["initials"].upper() == initials.upper()), None)
+    if not person:
+        raise HTTPException(status_code=404, detail="Teammate not found")
+    ensure_person_f1_fields(person)
+    filename = file.filename or "profile.txt"
+    raw = await file.read()
+    if len(raw) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 5 MB)")
+    try:
+        extracted_text = extract_text_from_upload(filename, raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    person["resumeFilename"] = filename
+    person["resumeText"] = extracted_text
+    person["resumeChars"] = len(extracted_text)
+    analyze_teammate_profile(person)
+    rebuild_fit_matrix()
+    sync_state_to_store(replace_workspace=False)
+    append_memory(
+        "profile",
+        "human",
+        f"Parsed {filename} ({len(extracted_text)} chars) for {person['name']}; identified {', '.join(person['skills'][:3]) or 'profile'}",
+        source="ui:team_matching",
+    )
+    return {"member": person, "state": STATE}
+
+
+@app.delete("/api/team/members/{initials}/upload")
+def clear_member_resume(initials: str) -> dict[str, Any]:
+    person = next((p for p in STATE["people"] if p["initials"].upper() == initials.upper()), None)
+    if not person:
+        raise HTTPException(status_code=404, detail="Teammate not found")
+    ensure_person_f1_fields(person)
+    person["resumeFilename"] = None
+    person["resumeText"] = ""
+    person["resumeChars"] = 0
+    analyze_teammate_profile(person)
+    rebuild_fit_matrix()
+    sync_state_to_store(replace_workspace=False)
+    return {"member": person, "state": STATE}
+
+
+@app.post("/api/team/analyze")
+def reanalyze_all_profiles() -> dict[str, Any]:
+    rebuild_fit_matrix(reanalyze_profiles=True)
+    sync_state_to_store(replace_workspace=False)
+    names = " & ".join(p["name"] for p in STATE["people"][:4]) or "the team"
+    append_memory(
+        "decision",
+        "human",
+        f"Re-analyzed {names}'s backgrounds and re-scored {len(STATE['fitMatrix'].get('taskIds', []))} To do tasks ({active_engine_name()})",
+        source="ui:team_matching",
+    )
+    return {"state": STATE}
+
+
 @app.post("/api/team/auto-assign")
 def auto_assign() -> dict[str, Any]:
-    if not STATE["sprint"]["assigned"]:
-        STATE["sprint"]["assigned"] = True
-        STATE["sprint"]["fairness"] = 0.95
-        names = " & ".join(p["name"] for p in STATE["people"][:4]) or "the team"
-        append_memory("decision", "human", f"Auto-assigned sprint tasks across {names} via Decision 1; fairness 0.92 -> 0.95")
-    return {"state": STATE}
+    plan = solve_even_todo_assignment(STATE["people"], STATE["tasks"], fit_matrix=STATE.get("fitMatrix"))
+    STATE["sprint"]["assigned"] = True
+    STATE["lastAssignmentPlan"] = plan
+    rebuild_fit_matrix()
+    sync_state_to_store(replace_workspace=False)
+    names = " & ".join(p["name"] for p in STATE["people"][:4]) or "the team"
+    append_memory(
+        "decision",
+        "human",
+        f"Distributed {len(plan['assignments'])} To do tasks evenly across {names} ({plan['engine']}); avg fit {plan['avgFit']:.2f}, fairness {plan['fairnessBefore']:.2f} -> {plan['fairnessAfter']:.2f}",
+        source="ui:team_matching",
+    )
+    return {"plan": plan, "state": STATE}
 
 
 @app.post("/api/team/override")
 def add_override(payload: OverrideCreate) -> dict[str, Any]:
+    title = payload.title.strip()
+    if payload.taskId and payload.newAssignee:
+        task = next((t for t in STATE["tasks"] if t["id"] == payload.taskId), None)
+        if task:
+            old_p = next((p["name"] for p in STATE["people"] if p["initials"] == task["assignee"]), task["assignee"])
+            new_p = next((p["name"] for p in STATE["people"] if p["initials"] == payload.newAssignee), payload.newAssignee)
+            task["assignee"] = payload.newAssignee
+            task["actor"] = "human"
+            if not title:
+                title = f"Reassigned {task['id']} from {old_p} to {new_p}"
+            rebuild_fit_matrix()
+            sync_state_to_store(replace_workspace=False)
+
+    if not title:
+        title = "Manual assignment override"
+
     item = {
         "initials": payload.initials.upper(),
-        "title": payload.title.strip(),
+        "title": title,
         "reason": payload.reason.strip(),
         "time": now_hhmm(),
     }

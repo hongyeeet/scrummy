@@ -72,17 +72,49 @@ def initial_state() -> dict[str, Any]:
         },
         "seq": 1042,
         "people": [
-            {"name": "Joely", "initials": "JL", "skills": ["Frontend", "Decision 1", "UI/UX"], "capacity": 72, "color": "#3B82F6"},
-            {"name": "Hongyi", "initials": "HY", "skills": ["Live API", "MCP", "Memory"], "capacity": 84, "color": "#8B5CF6"},
+            {
+                "name": "Joely",
+                "initials": "JL",
+                "role": "",
+                "bio": "",
+                "resumeFilename": None,
+                "resumeText": "",
+                "resumeChars": 0,
+                "skills": ["Frontend", "Decision 1", "UI/UX"],
+                "focusAreas": [],
+                "aiSummary": "",
+                "strengths": [],
+                "analyzed": False,
+                "maxPoints": 26,
+                "lockedPoints": 0,
+                "todoPoints": 0,
+                "assignedPoints": 0,
+                "capacity": 72,
+                "color": "#3B82F6",
+            },
+            {
+                "name": "Hongyi",
+                "initials": "HY",
+                "role": "",
+                "bio": "",
+                "resumeFilename": None,
+                "resumeText": "",
+                "resumeChars": 0,
+                "skills": ["Live API", "MCP", "Memory"],
+                "focusAreas": [],
+                "aiSummary": "",
+                "strengths": [],
+                "analyzed": False,
+                "maxPoints": 28,
+                "lockedPoints": 0,
+                "todoPoints": 0,
+                "assignedPoints": 0,
+                "capacity": 84,
+                "color": "#8B5CF6",
+            },
         ],
-        "fitMatrix": {
-            "tasks": ["F1.1 Scoring", "F2.1 Live Audio", "F3.1 MCP", "F4.2 Memory"],
-            "scores": [
-                [0.95, 0.48, 0.52, 0.58],
-                [0.54, 0.96, 0.94, 0.92],
-            ],
-            "bestIndices": [0, 1, 1, 1],
-        },
+        "lastAssignmentPlan": None,
+        "fitMatrix": {},
         "tasks": [
             {
                 "id": "F1.2",
@@ -340,40 +372,46 @@ def recompute_blocks() -> None:
                 by_id[dep_id]["blocks"].append(t["id"])
 
 
-def rebuild_fit_matrix() -> None:
-    """Rebuild Team Matching fitMatrix dynamically from current people & active tasks."""
-    people = STATE.get("people") or []
-    active_tasks = [t for t in STATE.get("tasks", []) if t.get("column") != "done"][:5]
-    if not active_tasks:
-        active_tasks = STATE.get("tasks", [])[:4]
-    if not people or not active_tasks:
-        STATE["fitMatrix"] = {"tasks": [], "scores": [], "bestIndices": []}
-        return
+def ensure_person_f1_fields(person: dict[str, Any]) -> dict[str, Any]:
+    """Ensure every teammate dict has all Feature 1 profiling & workload fields."""
+    person.setdefault("role", "")
+    person.setdefault("bio", "")
+    person.setdefault("resumeFilename", None)
+    person.setdefault("resumeText", "")
+    person.setdefault("resumeChars", 0)
+    person.setdefault("skills", [])
+    person.setdefault("focusAreas", [])
+    person.setdefault("aiSummary", "")
+    person.setdefault("strengths", [])
+    person.setdefault("analyzed", False)
+    person.setdefault("profileEngine", None)
+    person.setdefault("maxPoints", 26)
+    person.setdefault("lockedPoints", 0)
+    person.setdefault("todoPoints", 0)
+    person.setdefault("assignedPoints", 0)
+    person.setdefault("capacity", 0)
+    return person
 
-    task_labels = [f"{t['id']} {t['title'][:14]}" for t in active_tasks]
-    scores: list[list[float]] = []
-    for p in people:
-        p_skills = {s.lower() for s in p.get("skills", [])}
-        row: list[float] = []
-        for t in active_tasks:
-            text = f"{t.get('title', '')} {t.get('notes', '')}".lower()
-            matches = sum(1 for sk in p_skills if sk in text)
-            base = 0.55 + min(0.38, matches * 0.16)
-            if t.get("assignee") == p.get("initials"):
-                base = max(base, 0.88)
-            row.append(round(min(0.98, base), 2))
-        scores.append(row)
 
-    best_indices = []
-    for j in range(len(active_tasks)):
-        best_i = max(range(len(people)), key=lambda i: scores[i][j])
-        best_indices.append(best_i)
+def rebuild_fit_matrix(reanalyze_profiles: bool = False) -> None:
+    """Rebuild Team Matching workloads, fairness, and F1 fitMatrix from current people & To-do tasks."""
+    from app.feature1 import (
+        analyze_teammate_profile,
+        compute_todo_fit_matrix,
+        recalculate_workloads_and_fairness,
+    )
 
-    STATE["fitMatrix"] = {
-        "tasks": task_labels,
-        "scores": scores,
-        "bestIndices": best_indices,
-    }
+    for person in STATE.get("people", []):
+        ensure_person_f1_fields(person)
+        if reanalyze_profiles:
+            analyze_teammate_profile(person)
+
+    STATE["sprint"]["fairness"] = recalculate_workloads_and_fairness(
+        STATE.get("people", []), STATE.get("tasks", [])
+    )
+    STATE["fitMatrix"] = compute_todo_fit_matrix(
+        STATE.get("people", []), STATE.get("tasks", [])
+    )
 
 
 def next_task_id(prefix: str = "T") -> str:

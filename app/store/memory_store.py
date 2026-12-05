@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
@@ -95,8 +96,19 @@ class MemorySnapshotStore(Store):
             "memory": self._memory,
             "activity": self._activity[-200:],
         }
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        os.replace(tmp, self._snapshot_path)
+        data = json.dumps(payload, indent=2)
+        for attempt in range(3):
+            try:
+                tmp.write_text(data, encoding="utf-8")
+                os.replace(tmp, self._snapshot_path)
+                return
+            except PermissionError:
+                if attempt < 2:
+                    time.sleep(0.03 * (attempt + 1))
+        try:
+            self._snapshot_path.write_text(data, encoding="utf-8")
+        except PermissionError:
+            pass
 
     def get(self, collection: str, item_id: str) -> dict[str, Any] | None:
         with self._lock:

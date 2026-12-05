@@ -67,10 +67,11 @@
     blockersOnly: false,
     memTypeFilter: 'all',
     memActorFilter: 'all',
+    selectedFitCell: null, // { i, j }
     healthMs: null,
     healthOk: true,
     flashSeq: false,
-    overlay: null, // null | { kind: 'cmd' | 'newTask' | 'override' | 'task', taskId?: string }
+    overlay: null, // null | { kind: 'cmd' | 'newTask' | 'override' | 'screenCandidate' | 'task', taskId?: string }
     cmdQuery: '',
     lastPage: 'home',
     // Start page & persistent chat sidebar state
@@ -195,6 +196,38 @@
       window.ScrumBridge?.refreshContext?.();
     }
     return json;
+  }
+
+  async function apiPut(url, body) {
+    const res = await fetch(url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) return;
+    const json = await res.json();
+    if (json.state) {
+      DATA = json.state;
+      triggerSeqFlash();
+      render();
+    }
+  }
+
+  async function apiUpload(url, file) {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch(url, { method: 'POST', body: fd });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      alert(err.detail || 'Upload failed. Please use .pdf, .txt, or .md.');
+      return;
+    }
+    const json = await res.json();
+    if (json.state) {
+      DATA = json.state;
+      triggerSeqFlash();
+      render();
+    }
   }
 
   function triggerSeqFlash() {
@@ -697,35 +730,146 @@
 
   /* ---------- 2. Team Matching (F1) ---------- */
   function renderTeam() {
-    const fm = DATA.fitMatrix || { tasks: [], scores: [], bestIndices: [] };
+    const fm = DATA.fitMatrix || {
+      tasks: [],
+      taskIds: [],
+      taskTitles: [],
+      scores: [],
+      rationales: [],
+      matchedSkills: [],
+      bestIndices: [],
+      engine: 'local-decision-1',
+    };
+    const engineLabel =
+      fm.engine === 'local-decision-1' ? 'Decision 1 · Local Engine' : `Live · ${fm.engine}`;
+    const selCell = UI.selectedFitCell;
+
+    const profileCards = DATA.people
+      .map((p) => {
+        const cap = p.capacity ?? 0;
+        const capCol = cap > 100 ? 'var(--crit)' : cap > 80 ? 'var(--warn)' : 'var(--ok)';
+        const fileBadge = p.resumeFilename
+          ? `<span class="chip" style="padding:2px 8px;font-size:12px">
+               <span class="dot" style="--c:var(--ok)"></span>
+               <b>${esc(p.resumeFilename)}</b>
+               <span class="mu">· ${(p.resumeChars || 0).toLocaleString()} chars read</span>
+               <button type="button" data-clear-upload="${esc(p.initials)}" title="Remove uploaded file" style="all:unset;cursor:pointer;margin-left:4px;font-weight:700;color:var(--mu)">×</button>
+             </span>`
+          : '';
+        return `
+          <div class="pn profile-card" style="border-top:3px solid ${p.color}">
+            <div class="profile-head">
+              <div class="profile-who">
+                ${avatar(p.initials)}
+                <div>
+                  <div style="font-weight:650;font-size:15px">${esc(p.name)}</div>
+                  <div class="mu" style="font-size:12.5px">${
+                    p.analyzed
+                      ? esc((p.focusAreas || []).join(' · ') || 'Profile analyzed')
+                      : 'No profile uploaded yet'
+                  }</div>
+                </div>
+              </div>
+              <span class="chip" style="font-size:12px">
+                <span class="dot" style="--c:${capCol}"></span>
+                <span class="mo"><b>${p.assignedPoints ?? 0}/${p.maxPoints ?? 26} pts</b></span> · ${cap}%
+              </span>
+            </div>
+
+            <div class="field" style="gap:6px">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <label for="bio-${esc(p.initials)}">Background, what they've learned &amp; what they do</label>
+                ${fileBadge}
+              </div>
+              <textarea id="bio-${esc(p.initials)}" class="profile-bio" rows="4" placeholder="Write about your background, or upload a resume (.pdf, .txt, .md) below...">${esc(
+                p.bio || ''
+              )}</textarea>
+            </div>
+
+            <div class="profile-actions">
+              <label class="upload-btn" title="Upload .pdf, .txt, or .md resume/profile">
+                <span>Upload .pdf / .txt / .md</span>
+                <input type="file" accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown" data-upload-member="${esc(
+                  p.initials
+                )}" />
+              </label>
+            </div>
+
+            ${
+              p.analyzed
+                ? `<div class="ai-understand">
+                     <div class="ai-understand-head">
+                       <span>AI understanding · ${esc(p.name)}</span>
+                       <span class="mu" style="font-weight:400">${esc((p.focusAreas || []).join(' · '))}</span>
+                     </div>
+                     <div>${esc(p.aiSummary)}</div>
+                     <div class="chips">${(p.skills || [])
+                       .map((s) => `<span class="skill">${esc(s)}</span>`)
+                       .join('')}</div>
+                   </div>`
+                : ''
+            }
+          </div>`;
+      })
+      .join('');
+
+    const todoCount = (fm.taskIds || []).length;
     const matrixRows = DATA.people
       .map((p, i) => {
         const rowScores = fm.scores?.[i] || [];
         const cells = rowScores
           .map((v, j) => {
-            const isBest = DATA.sprint.assigned && fm.bestIndices?.[j] === i;
-            return `<td><div class="cell${isBest ? ' best' : ''}" style="background:color-mix(in srgb,#3B82F6 ${Math.round(
+            const isAssigned = fm.bestIndices?.[j] === i;
+            const isSel = selCell && selCell.i === i && selCell.j === j;
+            return `<td><div class="cell${isAssigned ? ' best' : ''}${isSel ? ' sel' : ''}" data-fit-i="${i}" data-fit-j="${j}" title="${esc(
+              fm.taskTitles?.[j] || ''
+            )} · click for rationale" style="background:color-mix(in srgb,#3B82F6 ${Math.round(
               v * 70
             )}%,transparent);color:${v > 0.7 ? '#fff' : 'var(--ink)'}">${v.toFixed(2)}</div></td>`;
           })
           .join('');
-        return `<tr><td>${esc(p.name.split(' ')[0])}</td>${cells}</tr>`;
+        return `<tr><td><b>${esc(p.name)}</b></td>${cells}</tr>`;
       })
       .join('');
 
+    let fitNoteHtml =
+      '<div class="fit-note"><span class="mu">Only <b>To do</b> tasks are scored and distributed here (In progress &amp; Review stay locked). Click any cell to inspect Decision 1 rationale.</span></div>';
+    if (selCell && DATA.people[selCell.i] && fm.taskIds[selCell.j]) {
+      const person = DATA.people[selCell.i];
+      const taskId = fm.taskIds[selCell.j];
+      const taskTitle = fm.taskTitles?.[selCell.j] || '';
+      const score = fm.scores[selCell.i][selCell.j];
+      const rat = fm.rationales?.[selCell.i]?.[selCell.j] || '';
+      const matched = fm.matchedSkills?.[selCell.i]?.[selCell.j] || [];
+      fitNoteHtml = `
+        <div class="fit-note">
+          <div>
+            <b>${esc(person.name)} × ${esc(taskId)}</b> <span class="mu">(${esc(taskTitle)})</span>
+            <span class="mo" style="margin:0 6px;font-weight:700">${score.toFixed(2)}</span>
+            <span>${esc(rat)}</span>
+          </div>
+          <div class="chips">${matched.map((s) => `<span class="skill">${esc(s)}</span>`).join('')}</div>
+        </div>`;
+    }
+
     const rosterRows = DATA.people
       .map((p) => {
-        const barColor = p.capacity > 80 ? 'var(--warn)' : 'var(--acc)';
+        const cap = p.capacity ?? 0;
+        const barColor = cap > 100 ? 'var(--crit)' : cap > 80 ? 'var(--warn)' : p.color;
+        const locked = p.lockedPoints ?? 0;
+        const todo = p.todoPoints ?? 0;
+        const total = p.assignedPoints ?? 0;
+        const maxPts = p.maxPoints ?? 26;
         return `
           <div class="li">
             ${avatar(p.initials)}
             <div class="grow">
               <div style="font-weight:600">${esc(p.name)}</div>
-              <div>${p.skills.map((s) => `<span class="skill">${esc(s)}</span>`).join('')}</div>
+              <div class="mu" style="font-size:12.5px">Locked: <span class="mo">${locked}p</span> · To do: <span class="mo">${todo}p</span></div>
             </div>
-            <div style="width:36%">
-              <div class="bar"><i style="width:${p.capacity}%;--c:${barColor}"></i></div>
-              <div class="mu" style="font-size:13px;text-align:right;margin-top:3px">${p.capacity}% capacity</div>
+            <div style="width:42%">
+              <div class="bar"><i style="width:${Math.min(100, cap)}%;--c:${barColor}"></i></div>
+              <div class="mu" style="font-size:12.5px;text-align:right;margin-top:3px"><span class="mo">${total}/${maxPts} pts</span> · ${cap}%</div>
             </div>
           </div>`;
       })
@@ -747,46 +891,76 @@
           .join('')
       : '<p class="mu" style="margin:0;font-size:13px">No manual overrides logged yet.</p>';
 
-    const overloaded = DATA.people.filter((p) => p.capacity > 80).map((p) => p.name.split(' ')[0]);
+    const plan = DATA.lastAssignmentPlan;
+    const planBanner = plan
+      ? `<div class="plan-banner">
+           <span><b>Assigned ${plan.assignments.length} To do tasks evenly:</b> avg fit <span class="mo">${plan.avgFit.toFixed(
+             2
+           )}</span> · fairness <span class="mo">${plan.fairnessBefore.toFixed(2)} → ${plan.fairnessAfter.toFixed(
+          2
+        )}</span> (In progress &amp; Review untouched)</span>
+           <button class="btn gh sm" data-p="home">View on Board →</button>
+         </div>`
+      : '';
+
+    const fairOk = DATA.sprint.fairness >= DATA.sprint.fairnessTarget;
 
     return `
       <div class="ttl">
-        <h2>Team Matching</h2>
+        <div class="chips" style="gap:10px">
+          <h2>Team Matching</h2>
+          <span class="chip"><span class="dot" style="--c:var(--hu)"></span>${esc(engineLabel)}</span>
+        </div>
         <div class="chips">
           <button class="btn gh" data-open="override">+ Log override</button>
-          <button class="btn" data-act="assign">${DATA.sprint.assigned ? 'Assigned ✓' : 'Auto-assign'}</button>
+          <button class="btn" data-act="assign">Assign To do tasks evenly (${todoCount})</button>
         </div>
       </div>
+
+      ${planBanner}
+
+      <div class="profile-grid">${profileCards}</div>
+      <div style="display:flex;justify-content:flex-end;margin:-4px 0 14px">
+        <button class="btn" data-act="saveAllProfiles">Save &amp; understand</button>
+      </div>
+
       <div class="g2">
         <div class="stackv">
           <div class="pn">
-            <div class="h">Fit scores <small>Gemini Decision 1</small></div>
-            <div class="scroll">
-              <table>
-                <thead>
-                  <tr><th></th>${(fm.tasks || []).map((t) => `<th>${esc(t)}</th>`).join('')}</tr>
-                </thead>
-                <tbody>${matrixRows}</tbody>
-              </table>
-            </div>
+            <div class="h">To do fit-score matrix <small>${todoCount} To do tasks · outlined = current assignee</small></div>
+            ${
+              !fm.ready
+                ? '<p class="mu" style="margin:0;font-size:13px">No profiles uploaded yet. Upload resumes or write backgrounds for your teammates above to generate Decision 1 fit scores.</p>'
+                : todoCount
+                ? `<div class="scroll">
+                     <table>
+                       <thead>
+                         <tr><th></th>${(fm.tasks || []).map((t) => `<th>${esc(t)}</th>`).join('')}</tr>
+                       </thead>
+                       <tbody>${matrixRows}</tbody>
+                     </table>
+                   </div>
+                   ${fitNoteHtml}`
+                : '<p class="mu" style="margin:0;font-size:13px">No tasks currently in To do.</p>'
+            }
           </div>
           <div class="pn">
-            <div class="h">Override log <small>why a human changed an assignment</small></div>
-            <div class="list">${overridesHtml}</div>
+            <div class="h">Override log <small>manual reassignments</small></div>
+            ${
+              overridesHtml
+                ? `<div class="list">${overridesHtml}</div>`
+                : '<p class="mu" style="margin:0;font-size:13px">No manual overrides logged yet.</p>'
+            }
           </div>
         </div>
         <div class="stackv">
           <div class="pn">
-            <div class="h">Fairness <small>target ≥ ${DATA.sprint.fairnessTarget.toFixed(2)}</small></div>
-            <div class="kv">${DATA.sprint.fairness.toFixed(2)}</div>
-            <div class="kd">${
-              overloaded.length
-                ? `${overloaded.join(', ')} over 80% capacity`
-                : 'All teammates within healthy capacity'
-            }</div>
+            <div class="h">Workload fairness <small>target ≥ ${DATA.sprint.fairnessTarget.toFixed(2)}</small></div>
+            <div class="kv" style="color:${fairOk ? 'var(--ok)' : 'var(--warn)'}">${DATA.sprint.fairness.toFixed(2)}</div>
+            <div class="kd">Balances To do story points around locked In progress &amp; Review work.</div>
           </div>
           <div class="pn">
-            <div class="h">Roster <small>${DATA.people.length} members</small></div>
+            <div class="h">Workload balance <small>Joely &amp; Hongyi</small></div>
             <div class="list">${rosterRows}</div>
           </div>
         </div>
@@ -1289,19 +1463,38 @@
     }
 
     if (UI.overlay.kind === 'override') {
+      const todoTasks = DATA.tasks.filter((t) => t.column === 'todo');
+      const taskOptions = todoTasks.length ? todoTasks : DATA.tasks.filter((t) => t.column !== 'done');
       root.innerHTML = `
         <div class="backdrop" data-close="1">
           <form id="override-form" class="modal" role="dialog" aria-label="Log override">
-            <div class="h" style="margin:0">Log human override <button type="button" class="btn gh sm" data-close="1">Close</button></div>
+            <div class="h" style="margin:0">Reassign &amp; log human override <button type="button" class="btn gh sm" data-close="1">Close</button></div>
             <div class="field">
-              <label for="ov-who">Who overrode</label>
-              <select id="ov-who" name="initials">
-                ${DATA.people.map((p) => `<option value="${p.initials}">${esc(p.name)} (${p.initials})</option>`).join('')}
+              <label for="ov-task">To do task to reassign</label>
+              <select id="ov-task" name="taskId">
+                ${taskOptions
+                  .map(
+                    (t) =>
+                      `<option value="${esc(t.id)}">${esc(t.id)} · ${esc(t.title)} (now ${esc(
+                        findPerson(t.assignee)?.name || t.assignee
+                      )})</option>`
+                  )
+                  .join('')}
               </select>
             </div>
-            <div class="field">
-              <label for="ov-title">Change</label>
-              <input id="ov-title" name="title" required placeholder="e.g. Moved T-2 from Chloe to Dev" />
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+              <div class="field">
+                <label for="ov-new">New assignee</label>
+                <select id="ov-new" name="newAssignee">
+                  ${DATA.people.map((p) => `<option value="${p.initials}">${esc(p.name)} (${p.initials})</option>`).join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label for="ov-who">Logged by</label>
+                <select id="ov-who" name="initials">
+                  ${DATA.people.map((p) => `<option value="${p.initials}">${esc(p.name)} (${p.initials})</option>`).join('')}
+                </select>
+              </div>
             </div>
             <div class="field">
               <label for="ov-reason">Reason</label>
@@ -1309,18 +1502,19 @@
             </div>
             <div class="chips" style="justify-content:flex-end">
               <button type="button" class="btn gh" data-close="1">Cancel</button>
-              <button type="submit" class="btn">Save override</button>
+              <button type="submit" class="btn">Reassign &amp; log</button>
             </div>
           </form>
         </div>`;
-      document.getElementById('ov-title')?.focus();
+      document.getElementById('ov-reason')?.focus();
       document.getElementById('override-form').onsubmit = async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
         UI.overlay = null;
         await apiPost('/api/team/override', {
           initials: fd.get('initials'),
-          title: fd.get('title'),
+          taskId: fd.get('taskId'),
+          newAssignee: fd.get('newAssignee'),
           reason: fd.get('reason'),
         });
       };
@@ -1722,8 +1916,15 @@
     }
   });
 
-  /* ---------- Inline Card Assignee Dropdown ---------- */
+  /* ---------- Inline Card Assignee Dropdown & Resume Upload ---------- */
   document.addEventListener('change', async (e) => {
+    const upload = e.target.closest('[data-upload-member]');
+    if (upload && upload.files && upload.files[0]) {
+      const initials = upload.dataset.uploadMember;
+      await apiUpload(`/api/team/members/${initials}/upload`, upload.files[0]);
+      return;
+    }
+
     const sel = e.target.closest('[data-card-assignee]');
     if (!sel) return;
     e.stopPropagation();
@@ -1774,6 +1975,37 @@
     if (taskEl && DATA.tasks.some((t) => t.id === taskEl.dataset.task)) {
       UI.overlay = { kind: 'task', taskId: taskEl.dataset.task };
       renderOverlay();
+      return;
+    }
+
+    const clearUploadBtn = e.target.closest('[data-clear-upload]');
+    if (clearUploadBtn) {
+      const initials = clearUploadBtn.dataset.clearUpload;
+      const res = await fetch(`/api/team/members/${initials}/upload`, { method: 'DELETE' });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.state) {
+          DATA = json.state;
+          render();
+        }
+      }
+      return;
+    }
+
+    const saveProfileBtn = e.target.closest('[data-save-profile]');
+    if (saveProfileBtn) {
+      const initials = saveProfileBtn.dataset.saveProfile;
+      const ta = document.getElementById(`bio-${initials}`);
+      if (ta) {
+        await apiPut(`/api/team/members/${initials}/profile`, { bio: ta.value.trim() });
+      }
+      return;
+    }
+
+    const fitCell = e.target.closest('[data-fit-i]');
+    if (fitCell) {
+      UI.selectedFitCell = { i: Number(fitCell.dataset.fitI), j: Number(fitCell.dataset.fitJ) };
+      render();
       return;
     }
 
@@ -1828,6 +2060,27 @@
       render();
     } else if (act === 'assign') {
       await apiPost('/api/team/auto-assign');
+    } else if (act === 'saveAllProfiles') {
+      let latestState = null;
+      for (const p of DATA.people) {
+        const ta = document.getElementById(`bio-${p.initials}`);
+        const res = await fetch(`/api/team/members/${p.initials}/profile`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ bio: ta ? ta.value.trim() : p.bio || '' }),
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json.state) latestState = json.state;
+        }
+      }
+      if (latestState) {
+        DATA = latestState;
+        triggerSeqFlash();
+        render();
+      }
+    } else if (act === 'analyze') {
+      await apiPost('/api/team/analyze');
     } else if (act === 'mic') {
       DATA.meeting.micOn = !DATA.meeting.micOn;
       if (!DATA.meeting.micOn) DATA.meeting.interjecting = false;
