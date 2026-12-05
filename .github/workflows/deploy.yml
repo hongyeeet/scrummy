@@ -1,18 +1,10 @@
-name: CI & Deploy to Cloud Run
+name: CI Checks
 
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
-  workflow_dispatch:
-
-env:
-  GCP_PROJECT_ID: justbuildlah26sin-6567
-  GCP_REGION: asia-southeast1
-  AR_REPO: scrummaster
-  SERVICE_NAME: scrummaster-agent
-  GCS_BUCKET: justbuildlah26sin-6567-scrummaster-data
 
 jobs:
   test:
@@ -43,60 +35,3 @@ jobs:
           else
             echo "No test_*.py files found yet; skipping pytest."
           fi
-
-  deploy:
-    name: Build & Deploy to Cloud Run
-    needs: test
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@v2
-        with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
-
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
-        with:
-          project_id: ${{ env.GCP_PROJECT_ID }}
-
-      - name: Configure Docker for Artifact Registry
-        run: gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
-
-      - name: Build and push container image
-        env:
-          IMAGE_URI: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
-        run: |
-          docker build -t "$IMAGE_URI" .
-          docker push "$IMAGE_URI"
-
-      - name: Deploy to Cloud Run (with shared Secret Manager secrets)
-        env:
-          IMAGE_URI: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
-        run: |
-          gcloud run deploy ${{ env.SERVICE_NAME }} \
-            --project=${{ env.GCP_PROJECT_ID }} \
-            --region=${{ env.GCP_REGION }} \
-            --image="$IMAGE_URI" \
-            --allow-unauthenticated \
-            --min-instances=1 \
-            --max-instances=1 \
-            --set-env-vars="STORE_BACKEND=memory,GCS_BUCKET=${{ env.GCS_BUCKET }},ARGON_MODEL=gemini-4-argon,DECISION_MODEL=gemini-decision-1,LIVE_MODEL=gemini-4-live,TTS_MODEL=gemini-3.8-flash-tts" \
-            --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest,MCP_TOKEN=MCP_TOKEN:latest" \
-            --quiet
-
-      - name: Verify live /api/meta endpoint
-        run: |
-          SERVICE_URL=$(gcloud run services describe ${{ env.SERVICE_NAME }} \
-            --project=${{ env.GCP_PROJECT_ID }} \
-            --region=${{ env.GCP_REGION }} \
-            --format="value(status.url)")
-          echo "Deployed URL: $SERVICE_URL"
-          curl -fsSL "$SERVICE_URL/api/meta"
