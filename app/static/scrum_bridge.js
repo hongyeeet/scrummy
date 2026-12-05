@@ -121,27 +121,30 @@
   function syncAgendaCoverage() {
     if (!S.coverage) return;
     const discussed = new Set((S.coverage.discussed_tasks || []).map((t) => t.id));
+    const lowerText = S.transcript.map((u) => (u.text || '').toLowerCase()).join(' ');
     S.agendaItems.forEach((item) => {
       if (discussed.has(item.id)) item.covered = true;
+      if (item.kind === 'Blocker' && lowerText.includes('block')) item.covered = true;
+      if (item.id === 'agenda_recap' && S.flags.length >= 3) item.covered = true;
     });
   }
 
-  /* ==================== F2 MEETING ROOM (VOICE-ONLY CALLING AGENT) ==================== */
+  /* ==================== F2 MEETING ROOM (BENTO VOICE-FIRST + GENERATIVE AGENDA) ==================== */
   function renderMeeting() {
     const inCall = !!S.meetingId;
     const statusText = !inCall
-      ? 'Not in call'
+      ? 'Ready to start session'
       : S.speaking
-      ? `Interjecting · ${S.gateReason}`
+      ? `ScrumMaster speaking · ${S.gateReason}`
       : S.recording
-      ? 'Live call · silent by default'
-      : 'Connected · mic muted';
-    const statusCol = !inCall ? 'var(--mu)' : S.speaking ? 'var(--warn)' : S.recording ? 'var(--ok)' : 'var(--hu)';
+      ? 'Live session · listening silently'
+      : 'Session active · mic muted';
+    const statusCol = !inCall ? 'var(--mu)' : S.speaking ? 'var(--me)' : S.recording ? 'var(--ok)' : 'var(--hu)';
 
     let seed = 3;
     const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    const bars = Array.from({ length: 34 }, () => {
-      const h = S.recording ? Math.round(16 + rand() * (S.speaking ? 68 : 48)) : 8;
+    const bars = Array.from({ length: 36 }, () => {
+      const h = S.recording ? Math.round(16 + rand() * (S.speaking ? 68 : 46)) : 10;
       return `<i style="height:${h}px"></i>`;
     }).join('');
 
@@ -163,32 +166,50 @@
             return `<p><b>${esc(u.speaker)} <span class="sb-tag">${esc(u.speaker_source || 'voice')}</span> <span class="mo mu" style="font-weight:400">${ts}</span></b>${esc(u.text)}</p>`;
           })
           .join('')
-      : `<p class="mu">Start the call and speak naturally. Introduce yourself (<em>"This is Ben speaking..."</em>) so the Scrum Master tags your turns in the live transcript.</p>`;
+      : `<div class="sb-empty-tr">Start a session and speak naturally. Say <b>"This is Ben speaking..."</b> so the agent remembers your voice and tags your turns live.</div>`;
 
     syncAgendaCoverage();
+    const totalAgenda = S.agendaItems.length;
+    const doneAgenda = S.agendaItems.filter((a) => a.covered).length;
+    const agendaPct = totalAgenda ? Math.round((doneAgenda / totalAgenda) * 100) : 0;
+    const activeIdx = S.agendaItems.findIndex((a) => !a.covered);
+    const allDone = totalAgenda > 0 && activeIdx === -1;
+
     const agendaHtml = S.agendaItems.length
       ? S.agendaItems
-          .map(
-            (item, idx) => `
-          <div class="sb-agenda-row${item.covered ? ' covered' : ''}">
-            <div class="sb-agenda-left">
-              <span class="mo mu">${idx + 1}.</span>
-              <div>
-                <div class="sb-agenda-title">${esc(item.title)}</div>
-                <div class="sb-agenda-meta">
+          .map((item, idx) => {
+            const isActive = inCall && idx === activeIdx;
+            return `
+            <div class="sb-ag-item${item.covered ? ' is-done' : ''}${isActive ? ' is-active' : ''}" data-sb="toggle-agenda" data-val="${esc(item.id)}" title="Click to toggle completion">
+              <div class="sb-ag-check">${item.covered ? '✓' : isActive ? '●' : idx + 1}</div>
+              <div class="sb-ag-main">
+                <div class="sb-ag-title">${esc(item.title)}</div>
+                <div class="sb-ag-meta">
                   <span class="pl" style="--c:var(--${item.color})">${esc(item.kind)}</span>
-                  <span class="mu">Owner: <b>${esc(item.owner)}</b></span>
-                  ${item.covered ? '<span class="pl" style="--c:var(--ok)">Covered</span>' : '<span class="mu">Pending</span>'}
+                  <span class="mu">${esc(item.owner)}</span>
+                  ${
+                    item.covered
+                      ? '<span class="sb-ag-state done">Completed</span>'
+                      : isActive
+                      ? '<span class="sb-ag-state live">Discussing now</span>'
+                      : '<span class="sb-ag-state">Up next</span>'
+                  }
                 </div>
               </div>
-            </div>
-            <button class="btn gh sb-xs" data-sb="agenda-lead" data-val="${esc(item.id)}" ${inCall ? '' : 'disabled'}>
-              Ask Agent to Lead
-            </button>
-          </div>`
-          )
+            </div>`;
+          })
           .join('')
-      : `<p class="mu" style="padding:12px">Loading standup agenda from project backlog...</p>`;
+      : `<div class="sb-empty-tr">Loading dynamic agenda from project backlog...</div>`;
+
+    const agendaCompleteBanner = allDone
+      ? `<div class="sb-ag-complete">
+           <div>
+             <b>All agenda items covered!</b>
+             <div class="mu" style="font-size:12px">Ready to wrap up and save recap to Shared Memory.</div>
+           </div>
+           ${inCall ? `<button class="btn" data-sb="end-meeting">Close &amp; Save Recap</button>` : ''}
+         </div>`
+      : '';
 
     const buckets = [
       { key: 'blocker', label: 'Blockers', color: 'crit', cls: 'sb-b-blocker', empty: 'No blockers flagged yet.' },
@@ -239,67 +260,78 @@
       <div class="ttl">
         <div>
           <h2>Meeting Room</h2>
-          <span class="mu">Gemini 4 Live Voice Agent · Decision 1 · Gemini 4 Argon · ${esc(S.wsStatus)}</span>
+          <span class="mu">Gemini 4 Live · Decision 1 · Gemini 4 Argon · ${esc(S.wsStatus)}</span>
         </div>
-        <div class="chips">
-          ${
-            !inCall
-              ? `<button class="btn" data-sb="start-call">Start Call (Gemini 4 Live)</button>`
-              : `<button class="btn gh" data-sb="lead-next">Lead Next Agenda Item</button>
-                 <button class="btn" style="background:var(--crit);border-color:var(--crit)" data-sb="end-meeting">End Call &amp; Recap</button>`
-          }
-        </div>
+        ${
+          inCall
+            ? `<div class="chips"><button class="btn gh" data-sb="end-meeting">End Session &amp; Recap</button></div>`
+            : ''
+        }
       </div>
 
-      <div class="g2">
-        <!-- LEFT COLUMN: Big Voice UI (top) + Live Transcript (bottom) -->
-        <div class="stackv">
-          <div class="pn stage sb-voice-stage">
+      <div class="sb-bento">
+        <!-- TOP-LEFT BENTO: Hero Voice UI -->
+        <div class="sb-bento-card sb-voice-bento">
+          <div class="sb-voice-orb-wrap">
             <div id="live-wave" class="wave${!S.recording ? ' off' : S.speaking ? ' alert' : ''}">${bars}</div>
-            <span class="chip" style="color:${statusCol}">
-              <span class="dot" style="--c:${statusCol}"></span>${esc(statusText)}
-            </span>
-            <div class="chips" style="justify-content:center">
-              ${
-                !inCall
-                  ? `<button class="btn sb-call-btn" data-sb="start-call">Start Voice Call</button>`
-                  : `<button class="btn sb-call-btn${S.recording ? ' gh' : ''}" data-sb="toggle-mic">
-                       ${S.recording ? 'Mute Mic' : 'Unmute Mic'}
-                     </button>
-                     <button class="btn gh sb-call-btn" data-sb="lead-next">Ask Agent to Lead</button>`
-              }
-            </div>
-            <div class="sb-speaker-inline">
-              <span class="mu" style="font-size:12px">Speaker Memory:</span>
-              <div class="chips">${speakerChips}</div>
-            </div>
-            ${S.agentReply ? `<div class="sb-reply" style="width:100%;text-align:left"><b>ScrumMaster Agent:</b> ${esc(S.agentReply)}</div>` : ''}
           </div>
-
-          <div class="pn tr">
-            <div class="h">
-              <span>Live Transcript <small>(${S.transcript.length} turns)</small></span>
-              <small>silent unless addressed or CRITICAL/HIGH</small>
-            </div>
-            ${S.interim ? `<div class="sb-interim">Listening: ${esc(S.interim)}</div>` : ''}
-            <div id="sb-transcript-body" class="sb-scroll" style="padding:12px 14px">${transcriptHtml}</div>
+          <span class="chip sb-status-pill" style="color:${statusCol}">
+            <span class="dot" style="--c:${statusCol}"></span>${esc(statusText)}
+          </span>
+          <div class="chips" style="justify-content:center">
+            ${
+              !inCall
+                ? `<button class="btn sb-call-btn" data-sb="start-call">Start Session</button>`
+                : `<button class="btn sb-call-btn${S.recording ? ' gh' : ''}" data-sb="toggle-mic">
+                     ${S.recording ? 'Mute Mic' : 'Unmute Mic'}
+                   </button>
+                   <button class="btn gh sb-call-btn" data-sb="end-meeting">End Session</button>`
+            }
           </div>
+          <div class="sb-speaker-inline">
+            <span class="mu" style="font-size:12px">Speaker Memory:</span>
+            <div class="chips">${speakerChips}</div>
+          </div>
+          ${S.agentReply ? `<div class="sb-reply" style="width:100%;text-align:left"><b>ScrumMaster Agent:</b> ${esc(S.agentReply)}</div>` : ''}
         </div>
 
-        <!-- RIGHT COLUMN: Agenda (top) + 4 Colour-Labeled Live Detected Flags (bottom) -->
-        <div class="stackv">
-          <div class="pn">
-            <div class="h">
-              <span>Standup Agenda <small>${S.agendaItems.filter((a) => !a.covered).length} pending</small></span>
-              <button class="btn gh sb-xs" data-sb="lead-next" ${inCall ? '' : 'disabled'}>Lead Next</button>
+        <!-- TOP-RIGHT BENTO: Dynamic Generative Agenda -->
+        <div class="sb-bento-card sb-agenda-bento">
+          <div class="sb-bento-head">
+            <div>
+              <h3>Dynamic Standup Agenda</h3>
+              <span class="mu" style="font-size:12px">${allDone ? 'Complete — ready to close' : `${totalAgenda - doneAgenda} remaining · auto-tracks discussion`}</span>
             </div>
-            <div class="sb-scroll" style="padding:10px 14px;display:grid;gap:8px;max-height:310px">${agendaHtml}</div>
+            <span class="mo sb-pct-pill">${doneAgenda}/${totalAgenda} · ${agendaPct}%</span>
           </div>
+          <div class="sb-ag-bar"><i style="width:${agendaPct}%"></i></div>
+          ${agendaCompleteBanner}
+          <div class="sb-scroll sb-ag-list">${agendaHtml}</div>
+        </div>
 
-          <div class="pn rail">
-            <div class="h">Live Detected Flags <small>Decision 1 · colour-coded</small></div>
-            <div class="sb-buckets-stack">${railHtml}</div>
+        <!-- BOTTOM-LEFT BENTO: Live Transcript -->
+        <div class="sb-bento-card sb-tr-bento">
+          <div class="sb-bento-head">
+            <div>
+              <h3>Live Transcript</h3>
+              <span class="mu" style="font-size:12px">${S.transcript.length} turns · silent unless addressed or CRITICAL/HIGH</span>
+            </div>
+            <span class="pl" style="--c:var(--me)">Gemini 4 Live</span>
           </div>
+          ${S.interim ? `<div class="sb-interim">Listening: ${esc(S.interim)}</div>` : ''}
+          <div id="sb-transcript-body" class="sb-scroll sb-tr-body">${transcriptHtml}</div>
+        </div>
+
+        <!-- BOTTOM-RIGHT BENTO: 4 Colour-Labeled Live Detected Flags -->
+        <div class="sb-bento-card sb-flags-bento">
+          <div class="sb-bento-head">
+            <div>
+              <h3>Live Detected Flags</h3>
+              <span class="mu" style="font-size:12px">Calibrated by Decision 1 · structured by Argon</span>
+            </div>
+            <span class="pl" style="--c:var(--warn)">${S.flags.filter((f) => f.status !== 'dismissed').length} active</span>
+          </div>
+          <div class="sb-buckets-grid">${railHtml}</div>
         </div>
       </div>`;
   }
@@ -778,24 +810,12 @@
       syncAgendaCoverage();
       connectWs(S.meetingId);
       rerender('meet');
-    } else if (act === 'meet-tab') {
-      S.meetTab = val;
-      rerender('meet');
-    } else if (act === 'agenda-lead' && S.meetingId) {
+    } else if (act === 'toggle-agenda') {
       const item = S.agendaItems.find((a) => a.id === val);
-      if (!item) return;
-      item.covered = true;
-      if (S.ws && S.ws.readyState === WebSocket.OPEN && S.wsMode === 'gemini_4_live') {
-        S.ws.send(JSON.stringify({ type: 'ask', text: item.prompt }));
-      } else {
-        const res = await api(`/api/meetings/${S.meetingId}/ask`, { method: 'POST', body: JSON.stringify({ question: item.prompt }) });
-        S.agentReply = res.answer;
-        S.transcript.push({ speaker: 'ScrumMaster Agent', speaker_source: 'agent', text: res.answer, timestamp: new Date().toISOString() });
-        if ('speechSynthesis' in window) {
-          try { window.speechSynthesis.speak(new SpeechSynthesisUtterance(res.answer)); } catch (_) {}
-        }
+      if (item) {
+        item.covered = !item.covered;
+        rerender('meet');
       }
-      rerender('meet');
     } else if (act === 'end-meeting' && S.meetingId) {
       if (S.recording) stopMic();
       if (S.ws && S.ws.readyState === WebSocket.OPEN) {
