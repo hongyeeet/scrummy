@@ -152,8 +152,8 @@ def test_http_endpoints():
             assert r.json() == {"status": "ok"}
 
             meta = (await client.get("/api/meta")).json()
-            assert meta["models"]["live"] == "gemini-4-live"
-            assert meta["models"]["argon"] == "gemini-4-argon"
+            assert meta["models"]["live"] == "gemini-3.8-live"
+            assert meta["models"]["argon"] == "gemini-4-carbon"
             assert meta["models"]["decision"] == "gemini-decision-1"
 
             mtg = (await client.post("/api/meetings", json={"title": "API Test Standup"})).json()

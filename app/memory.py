@@ -295,7 +295,11 @@ class SharedMemory:
                     "in <= 110 words based strictly on these active memory entries:\n\n"
                     + "\n".join(summary_lines)
                 )
-                digest_text, _ = gemini.call_argon_text(prompt, max_output_tokens=220)
+                generated, _ = gemini.call_argon_text(prompt, max_output_tokens=600)
+                if generated.strip():
+                    digest_text = generated
+                else:
+                    logger.warning("Digest generation returned empty text; keeping fallback digest")
             except Exception as exc:
                 logger.warning("Digest generation with Argon skipped: %s", exc)
 

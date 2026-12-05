@@ -18,6 +18,10 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
+# Gemini 4 Carbon spends hidden "thought" tokens (~250+) out of max_output_tokens.
+# Add headroom so small caps (e.g. 180/260) do not return an empty answer.
+THINKING_HEADROOM = 1024
+
 
 def _extract_json_text(raw: str) -> str:
     """Strip markdown code fences if present and return clean JSON text."""
@@ -92,7 +96,7 @@ class GeminiService:
         kwargs: dict[str, Any] = {
             "model": self._settings.argon_model,
             "input": prompt,
-            "generation_config": {"max_output_tokens": max_output_tokens},
+            "generation_config": {"max_output_tokens": max_output_tokens + THINKING_HEADROOM},
         }
         if system_instruction:
             kwargs["system_instruction"] = system_instruction
@@ -131,7 +135,7 @@ class GeminiService:
             "model": self._settings.argon_model,
             "input": strict_prompt,
             "response_format": schema_model.model_json_schema(),
-            "generation_config": {"max_output_tokens": max_output_tokens},
+            "generation_config": {"max_output_tokens": max_output_tokens + THINKING_HEADROOM},
         }
         if system_instruction:
             kwargs["system_instruction"] = system_instruction
