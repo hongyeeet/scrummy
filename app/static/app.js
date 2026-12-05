@@ -1,0 +1,1358 @@
+(() => {
+  const ICONS = {
+    home: '<path d="M3 10l8-7 8 7v9H3z"/><path d="M9 19v-5h4v5"/>',
+    team: '<circle cx="8" cy="8" r="3"/><circle cx="16" cy="9" r="2.5"/><path d="M2 19c1-3.5 3.5-5 6-5s5 1.5 6 5M14 14.5c2.5 0 4.5 1.3 5.5 4.5"/>',
+    meet: '<rect x="8" y="2" width="6" height="11" rx="3"/><path d="M4 11a7 7 0 0014 0M11 18v3"/>',
+    mem: '<path d="M5 4h12M5 9h12M5 14h8M5 19h6"/>',
+    agents: '<path d="M8 6l-5 5 5 5M14 6l5 5-5 5"/>',
+    check: '<path d="M11 2l7 3v6c0 5-3 8-7 9-4-1-7-4-7-9V5z"/><path d="M8 11l2 2 4-4"/>',
+  };
+
+  const PAGES = [
+    ['home', 'Project Home'],
+    ['team', 'Team Matching'],
+    ['meet', 'Meeting Room'],
+    ['mem', 'Memory Timeline'],
+    ['agents', 'Agents & MCP'],
+    ['check', 'Checker Gate'],
+  ];
+
+  const ACTORS = {
+    human: { label: 'Human', token: 'hu' },
+    meet: { label: 'Meeting Agent', token: 'me' },
+    mcp: { label: 'MCP Agent', token: 'mc' },
+    check: { label: 'Checker', token: 'ck' },
+  };
+
+  const COLUMNS = [
+    { key: 'todo', label: 'To do' },
+    { key: 'in_progress', label: 'In progress' },
+    { key: 'review', label: 'Review' },
+    { key: 'done', label: 'Done' },
+  ];
+
+  const TYPE_COLORS = {
+    decision: 'acc',
+    blocker: 'crit',
+    progress: 'ok',
+    override: 'warn',
+    check: 'ck',
+  };
+
+  const PILL_COLORS = {
+    pass: 'ok',
+    warn: 'warn',
+    fail: 'crit',
+  };
+
+  const UI = {
+    page: 'home',
+    blockersOnly: false,
+    memTypeFilter: 'all',
+    memActorFilter: 'all',
+    checkerKind: 'PR',
+    healthMs: null,
+    healthOk: true,
+    flashSeq: false,
+    overlay: null, // null | { kind: 'cmd' | 'newTask' | 'override' | 'task', taskId?: string }
+    cmdQuery: '',
+    lastPage: 'home',
+  };
+
+  let DATA = null;
+  let waveTimer = null;
+
+  const esc = (s) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const icon = (k) => `<svg viewBox="0 0 22 22" aria-hidden="true">${ICONS[k]}</svg>`;
+
+  const actorBadge = (actorKey) => {
+    const a = ACTORS[actorKey] || ACTORS.human;
+    return `<span class="bd" style="--c:var(--${a.token})">${a.label}</span>`;
+  };
+
+  const findPerson = (initials) =>
+    (DATA?.people || []).find((p) => p.initials === initials) || DATA?.people?.[0];
+
+  const avatar = (initials) => {
+    const p = findPerson(initials);
+    if (!p) return '<span class="av" style="--c:#9CA3AF">?</span>';
+    return `<span class="av" style="--c:${p.color}" title="${esc(p.name)}">${esc(p.initials)}</span>`;
+  };
+
+  const personPill = (initials) => {
+    const p = findPerson(initials);
+    if (!p) return '';
+    return `<span class="person-pill" style="--c:${p.color}" title="Assigned to ${esc(p.name)}">${avatar(p.initials)}<span>${esc(p.name)}</span></span>`;
+  };
+
+  const assigneeDropdown = (task) => {
+    const p = findPerson(task.assignee);
+    const col = p ? p.color : '#3B82F6';
+    return `
+      <span class="assignee-dd" style="--c:${col}" data-stop-card="1">
+        ${avatar(task.assignee)}
+        <select data-card-assignee="${esc(task.id)}" aria-label="Change assignee for ${esc(task.id)}">
+          ${DATA.people
+            .map(
+              (person) =>
+                `<option value="${person.initials}"${person.initials === task.assignee ? ' selected' : ''}>${esc(
+                  person.name
+                )}</option>`
+            )
+            .join('')}
+        </select>
+      </span>`;
+  };
+
+  const progressColor = (task) => {
+    if (task.blocked) return 'var(--crit)';
+    if (task.progress >= 100 || task.column === 'done') return 'var(--ok)';
+    if (task.column === 'review') return 'var(--warn)';
+    const p = findPerson(task.assignee);
+    return p ? p.color : 'var(--acc)';
+  };
+
+  async function fetchHealth() {
+    const t0 = performance.now();
+    try {
+      const res = await fetch('/healthz');
+      UI.healthOk = res.ok;
+      UI.healthMs = Math.max(1, Math.round(performance.now() - t0));
+    } catch {
+      UI.healthOk = false;
+      UI.healthMs = null;
+    }
+  }
+
+  async function loadState() {
+    const res = await fetch('/api/state');
+    DATA = await res.json();
+    UI.checkerKind = DATA.checker.selectedKind || 'PR';
+  }
+
+  async function apiPost(url, body, flash = true) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : '{}',
+    });
+    if (!res.ok) return;
+    const json = await res.json();
+    if (json.state) {
+      DATA = json.state;
+      if (flash) triggerSeqFlash();
+      render();
+    }
+  }
+
+  async function apiPatch(url, body) {
+    const res = await fetch(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) return;
+    const json = await res.json();
+    if (json.state) {
+      DATA = json.state;
+      triggerSeqFlash();
+      render();
+    }
+  }
+
+  function triggerSeqFlash() {
+    UI.flashSeq = true;
+    setTimeout(() => {
+      UI.flashSeq = false;
+      const el = document.querySelector('.seq');
+      if (el) el.classList.remove('flash');
+    }, 950);
+  }
+
+  /* ---------- Persistent Shell ---------- */
+  function renderSidebar() {
+    const connectedCount = DATA.agents.filter((a) => a.status === 'ok').length;
+    return `
+      <nav class="side" aria-label="Main navigation">
+        <div class="brand"><i></i>Scrummy</div>
+        ${PAGES.map(
+          ([key, label]) => `
+            <button class="nav${UI.page === key ? ' on' : ''}" data-p="${key}">
+              ${icon(key)}<span>${label}</span>
+            </button>`
+        ).join('')}
+        <div class="foot">
+          <div class="actor-legend" aria-label="Actor colour legend">
+            <span><i class="dot" style="--c:var(--hu)"></i>Human</span>
+            <span><i class="dot" style="--c:var(--me)"></i>Meeting</span>
+            <span><i class="dot" style="--c:var(--mc)"></i>MCP</span>
+            <span><i class="dot" style="--c:var(--ck)"></i>Checker</span>
+          </div>
+          ${connectedCount} of ${DATA.agents.length} agents live<br />
+          Sprint ends ${esc(DATA.sprint.ends)}
+        </div>
+      </nav>`;
+  }
+
+  function renderTopbar() {
+    const m = DATA.meeting;
+    const micState = !m.micOn
+      ? ['Mic off', 'var(--mu)']
+      : m.interjecting
+      ? ['Interjecting', 'var(--warn)']
+      : ['Silent', 'var(--ok)'];
+
+    return `
+      <header class="top">
+        <span class="proj">${esc(DATA.sprint.name)}</span>
+        <button class="cmd" data-open="cmd" aria-label="Open command bar">
+          <span>Search or run a command</span>
+          <kbd>⌘K</kbd>
+        </button>
+        <span class="sp"></span>
+        <span class="chip" title="FastAPI /healthz status">
+          <span class="dot" style="--c:${UI.healthOk ? 'var(--ok)' : 'var(--crit)'}"></span>
+          /healthz <b>${UI.healthOk ? 'ok' : 'down'}</b>
+        </span>
+        <button class="chip clickable" data-p="meet" title="Open Meeting Room">
+          <span class="dot" style="--c:${micState[1]}"></span>
+          Meeting <b>${micState[0]}</b>
+        </button>
+        <button class="chip clickable seq${UI.flashSeq ? ' flash' : ''}" data-p="mem" title="View Memory Timeline">
+          mem <b>#${DATA.seq}</b>
+        </button>
+      </header>`;
+  }
+
+  /* ---------- 1. Project Home ---------- */
+  function renderPercentageBoard() {
+    const tasks = DATA.tasks;
+    const totalPts = tasks.reduce((sum, t) => sum + (t.points ?? 3), 0);
+    const donePts = tasks.reduce(
+      (sum, t) => sum + ((t.points ?? 3) * (t.progress ?? 0)) / 100,
+      0
+    );
+    const totalPct = totalPts ? Math.round((donePts / totalPts) * 100) : 0;
+    const expectedPct = DATA.sprint.expectedPct ?? 50;
+    const delta = totalPct - expectedPct;
+    const paceClass = delta >= 0 ? 'ahead' : 'behind';
+    const paceText =
+      delta > 0
+        ? `${delta}% ahead of plan`
+        : delta < 0
+        ? `${Math.abs(delta)}% behind plan`
+        : 'On plan';
+
+    const colBlocks = COLUMNS.map((col) => {
+      const colTasks = tasks.filter((t) => t.column === col.key);
+      const colPts = colTasks.reduce((sum, t) => sum + (t.points ?? 3), 0);
+      const colShare = totalPts ? Math.round((colPts / totalPts) * 100) : 0;
+      const barCol = col.key === 'done' ? 'var(--ok)' : 'var(--ink)';
+      const taskWord = colTasks.length === 1 ? 'task' : 'tasks';
+      return `
+        <div class="pct-col">
+          <div class="pct-col-label">${col.label} · ${colTasks.length} ${taskWord}</div>
+          <div class="pct-col-val"><b>${colShare}%</b> of points</div>
+          <div class="pct-bar"><i style="width:${colShare}%;--c:${barCol}"></i></div>
+        </div>`;
+    }).join('');
+
+    return `
+      <section class="pn pct-board" aria-label="Sprint completion percentage board">
+        <div class="pct-summary">
+          <div class="pct-big">${totalPct}%</div>
+          <div class="pct-sub">${esc(DATA.sprint.name)} complete · ${donePts.toFixed(1)} of ${totalPts} pts</div>
+          <div class="pct-pace ${paceClass}">${paceText}</div>
+        </div>
+        <div class="pct-right">
+          <div class="pct-main-wrap">
+            <div class="pct-expected" style="left:${expectedPct}%">
+              <span>Expected today ${expectedPct}%</span>
+            </div>
+            <div class="pct-track">
+              <i style="width:${totalPct}%"></i>
+            </div>
+          </div>
+          <div class="pct-cols">${colBlocks}</div>
+        </div>
+      </section>`;
+  }
+
+  function renderDepChips(task) {
+    const upstream = task.dependsOn || [];
+    const downstream = task.blocks || [];
+    if (!upstream.length && !downstream.length) return '';
+
+    const chips = [];
+    upstream.forEach((depId) => {
+      const depTask = DATA.tasks.find((t) => t.id === depId);
+      const isDone = depTask && depTask.column === 'done';
+      const isBlocked = depTask && depTask.blocked;
+      const cls = isDone ? 'dep-done' : isBlocked ? 'dep-block' : 'dep-wait';
+      const label = isDone ? `✓ After ${depId}` : `⏳ Waits on ${depId}`;
+      chips.push(
+        `<button type="button" class="dep-chip ${cls}" data-dep-jump="${esc(depId)}" title="Upstream dependency: ${esc(
+          depTask?.title || depId
+        )}">${label}</button>`
+      );
+    });
+
+    downstream.forEach((blkId) => {
+      const blkTask = DATA.tasks.find((t) => t.id === blkId);
+      const isDone = task.column === 'done';
+      const cls = isDone ? 'dep-done' : task.blocked ? 'dep-block' : 'dep-wait';
+      const label = isDone ? `Unblocked ${blkId} →` : `Blocks ${blkId} →`;
+      chips.push(
+        `<button type="button" class="dep-chip ${cls}" data-dep-jump="${esc(blkId)}" title="Downstream task: ${esc(
+          blkTask?.title || blkId
+        )}">${label}</button>`
+      );
+    });
+
+    return `<div class="dep-row">${chips.join('')}</div>`;
+  }
+
+  function renderHome() {
+    const blockers = DATA.tasks.filter((t) => t.blocked);
+    const d = DATA.sprint.digest;
+
+    const boardCols = COLUMNS.map((col) => {
+      const items = DATA.tasks.filter((t) => t.column === col.key);
+      return `
+        <div class="board-col" data-drop-col="${col.key}">
+          <div class="colh"><span>${col.label}</span><span>${items.length}</span></div>
+          ${items
+            .map((task) => {
+              const a = ACTORS[task.actor] || ACTORS.human;
+              const dim = UI.blockersOnly && !task.blocked ? ' dim' : '';
+              const pct = task.progress ?? 0;
+              return `
+                <div class="card${dim}" draggable="true" tabindex="0" role="button" data-task="${esc(task.id)}" style="--ac:var(--${a.token})" title="Drag to move column · Click to inspect · Last actor: ${a.label}">
+                  <div class="row">
+                    <span class="mo mu">${esc(task.id)}</span>
+                    <div class="chips" style="gap:4px">
+                      ${task.blocked ? '<span class="tag">Blocked</span>' : ''}
+                      <span class="pts-tag">${task.points ?? 3} pts</span>
+                    </div>
+                  </div>
+                  <div style="font-weight:600">${esc(task.title)}</div>
+                  <div class="card-prog" title="Auto-updated via MCP report_progress">
+                    <div class="pct-bar"><i style="width:${pct}%;--c:${progressColor(task)}"></i></div>
+                    <span>${pct}%</span>
+                  </div>
+                  <div class="row" style="padding-top:2px">
+                    ${assigneeDropdown(task)}
+                  </div>
+                </div>`;
+            })
+            .join('')}
+        </div>`;
+    }).join('');
+
+    return `
+      <div class="ttl">
+        <h2>Project Home</h2>
+        <div class="chips">
+          <button class="btn" data-open="newTask">+ New task</button>
+          <button class="btn gh${UI.blockersOnly ? ' active' : ''}" data-act="toggleBlockers">Blockers (${blockers.length})</button>
+          <button class="btn gh" data-p="meet">Join meeting</button>
+        </div>
+      </div>
+
+      ${renderPercentageBoard()}
+
+      <div class="pn board-panel">
+        <div class="h">
+          <span>Board <small>drag cards between columns · hover to highlight dependencies</small></span>
+          <small>3px left strip = last actor</small>
+        </div>
+        <div class="board" id="kanban-board">${boardCols}</div>
+      </div>
+
+      <div class="pn digest">
+        <div class="h">Latest Argon digest <small>#${d.number} · ${esc(d.age)}</small></div>
+        <p style="margin:0;font-size:14px">${esc(d.summary)}</p>
+      </div>`;
+  }
+
+  /* ---------- 2. Team Matching (F1) ---------- */
+  function renderTeam() {
+    const fm = DATA.fitMatrix;
+    const matrixRows = DATA.people
+      .map((p, i) => {
+        const cells = fm.scores[i]
+          .map((v, j) => {
+            const isBest = DATA.sprint.assigned && fm.bestIndices[j] === i;
+            return `<td><div class="cell${isBest ? ' best' : ''}" style="background:color-mix(in srgb,#3B82F6 ${Math.round(
+              v * 70
+            )}%,transparent);color:${v > 0.7 ? '#fff' : 'var(--ink)'}">${v.toFixed(2)}</div></td>`;
+          })
+          .join('');
+        return `<tr><td>${esc(p.name.split(' ')[0])}</td>${cells}</tr>`;
+      })
+      .join('');
+
+    const rosterRows = DATA.people
+      .map((p) => {
+        const barColor = p.capacity > 80 ? 'var(--warn)' : 'var(--acc)';
+        return `
+          <div class="li">
+            ${avatar(p.initials)}
+            <div class="grow">
+              <div style="font-weight:600">${esc(p.name)}</div>
+              <div>${p.skills.map((s) => `<span class="skill">${esc(s)}</span>`).join('')}</div>
+            </div>
+            <div style="width:36%">
+              <div class="bar"><i style="width:${p.capacity}%;--c:${barColor}"></i></div>
+              <div class="mu" style="font-size:13px;text-align:right;margin-top:3px">${p.capacity}% capacity</div>
+            </div>
+          </div>`;
+      })
+      .join('');
+
+    const overridesHtml = DATA.overrides
+      .map(
+        (o) => `
+        <div class="li">
+          ${avatar(o.initials)}
+          <div class="grow">
+            <b>${esc(o.title)}</b>
+            <div class="mu" style="font-size:13px">${esc(o.reason)}</div>
+          </div>
+          <span class="mo mu">${esc(o.time)}</span>
+        </div>`
+      )
+      .join('');
+
+    const overloaded = DATA.people.filter((p) => p.capacity > 80).map((p) => p.name.split(' ')[0]);
+
+    return `
+      <div class="ttl">
+        <h2>Team Matching</h2>
+        <div class="chips">
+          <button class="btn gh" data-open="override">+ Log override</button>
+          <button class="btn" data-act="assign">${DATA.sprint.assigned ? 'Assigned ✓' : 'Auto-assign'}</button>
+        </div>
+      </div>
+      <div class="g2">
+        <div class="stackv">
+          <div class="pn">
+            <div class="h">Fit scores <small>Gemini Decision 1</small></div>
+            <div class="scroll">
+              <table>
+                <thead>
+                  <tr><th></th>${fm.tasks.map((t) => `<th>${esc(t)}</th>`).join('')}</tr>
+                </thead>
+                <tbody>${matrixRows}</tbody>
+              </table>
+            </div>
+          </div>
+          <div class="pn">
+            <div class="h">Override log <small>why a human changed an assignment</small></div>
+            <div class="list">${overridesHtml}</div>
+          </div>
+        </div>
+        <div class="stackv">
+          <div class="pn">
+            <div class="h">Fairness <small>target ≥ ${DATA.sprint.fairnessTarget.toFixed(2)}</small></div>
+            <div class="kv">${DATA.sprint.fairness.toFixed(2)}</div>
+            <div class="kd">${
+              overloaded.length
+                ? `${overloaded.join(', ')} over 80% capacity`
+                : 'All teammates within healthy capacity'
+            }</div>
+          </div>
+          <div class="pn">
+            <div class="h">Roster <small>${DATA.people.length} members</small></div>
+            <div class="list">${rosterRows}</div>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  /* ---------- 3. Meeting Room (F2) ---------- */
+  function renderMeeting() {
+    const m = DATA.meeting;
+    const statusText = !m.micOn
+      ? 'Mic off'
+      : m.interjecting
+      ? 'Interjecting'
+      : 'Silent · listening';
+    const statusCol = !m.micOn ? 'var(--mu)' : m.interjecting ? 'var(--warn)' : 'var(--ok)';
+
+    let seed = 3;
+    const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const bars = Array.from({ length: 28 }, () => {
+      const h = m.micOn ? Math.round(8 + rand() * (m.interjecting ? 38 : 28)) : 4;
+      return `<i style="height:${h}px"></i>`;
+    }).join('');
+
+    const transcriptHtml = m.transcript
+      .map((line) => {
+        if (line.highlight === 'agent') {
+          return `<p class="agentline"><b>${esc(line.speaker)}</b>${esc(line.text)}</p>`;
+        }
+        const body = line.highlight
+          ? `<mark style="--c:var(--${line.highlight})">${esc(line.text)}</mark>`
+          : esc(line.text);
+        return `<p><b>${esc(line.speaker)}</b>${body}</p>`;
+      })
+      .join('');
+
+    const railHtml = m.detected
+      .map(
+        (d) => `
+        <h5>${esc(d.category)}</h5>
+        <div class="it" style="--c:var(--${d.color})">${esc(d.text)}</div>`
+      )
+      .join('');
+
+    return `
+      <div class="ttl">
+        <h2>Meeting Room</h2>
+        <span class="mu">Gemini Live API · WebSocket</span>
+      </div>
+      <div class="g2">
+        <div class="stackv">
+          <div class="pn stage">
+            <div id="live-wave" class="wave${!m.micOn ? ' off' : m.interjecting ? ' alert' : ''}">${bars}</div>
+            <span class="chip" style="font-size:14px;color:${statusCol}">
+              <span class="dot" style="--c:${statusCol}"></span>${statusText}
+            </span>
+            <div class="chips" style="justify-content:center">
+              <button class="btn${m.micOn ? ' gh' : ''}" data-act="mic">
+                ${m.micOn ? 'Disconnect mic' : 'Connect mic'}
+              </button>
+              <button class="btn gh" data-act="flag">Simulate HIGH flag</button>
+            </div>
+          </div>
+          <div class="pn tr">
+            <div class="h">Live transcript <small>silent unless addressed or CRITICAL/HIGH</small></div>
+            ${transcriptHtml}
+          </div>
+        </div>
+        <div class="pn rail">
+          <div class="h">Detected <small>${actorBadge('meet')}</small></div>
+          ${railHtml}
+        </div>
+      </div>`;
+  }
+
+  /* ---------- 4. Memory Timeline (F4) ---------- */
+  function renderMemory() {
+    const types = ['all', 'decision', 'blocker', 'progress', 'override', 'check'];
+    const filtered = DATA.memory.filter((m) => {
+      const matchType = UI.memTypeFilter === 'all' || m.type === UI.memTypeFilter;
+      const matchActor = UI.memActorFilter === 'all' || m.actor === UI.memActorFilter;
+      return matchType && matchActor;
+    });
+
+    const swimlanes = Object.entries(ACTORS)
+      .map(([key, info]) => {
+        const entries = DATA.memory.filter((m) => m.actor === key);
+        const dots = entries
+          .map((m, idx) => {
+            let pct = 95 - idx * 14;
+            if (/^\d{2}:\d{2}$/.test(m.time)) {
+              const mins = (+m.time.slice(0, 2) - 9) * 60 + +m.time.slice(3);
+              pct = Math.max(4, Math.min(96, Math.round((mins / 90) * 90)));
+            }
+            return `<i style="--c:var(--${info.token});left:${pct}%" title="#${m.seq} (${m.time}): ${esc(m.text)}"></i>`;
+          })
+          .join('');
+        return `
+          <div class="lr">
+            <span style="font-size:13px">${info.label}</span>
+            <div class="tk">${dots}</div>
+          </div>`;
+      })
+      .join('');
+
+    const d = DATA.sprint.digest;
+
+    return `
+      <div class="ttl">
+        <h2>Memory Timeline</h2>
+        <div class="chips">
+          ${types
+            .map(
+              (f) =>
+                `<button class="fch${UI.memTypeFilter === f ? ' on' : ''}" data-ftype="${f}">${
+                  f === 'all' ? 'All types' : f
+                }</button>`
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <div class="pn lanesviz" style="margin-bottom:14px">
+        <div class="h">
+          <span>Activity by actor <small>click an actor chip to filter</small></span>
+          <div class="chips">
+            <button class="fch${UI.memActorFilter === 'all' ? ' on' : ''}" data-factor="all">All actors</button>
+            ${Object.entries(ACTORS)
+              .map(
+                ([key, info]) => `
+                <button class="fch${UI.memActorFilter === key ? ' on' : ''}" data-factor="${key}">
+                  <i class="dot" style="--c:var(--${info.token})"></i>${info.label}
+                </button>`
+              )
+              .join('')}
+          </div>
+        </div>
+        ${swimlanes}
+      </div>
+
+      <div class="g2">
+        <div class="pn">
+          <div class="h">Append-only ledger <small>${filtered.length} shown of #${DATA.seq}</small></div>
+          ${
+            filtered
+              .map(
+                (m) => `
+              <div class="ent">
+                <span class="mo mu">#${m.seq}</span>
+                <span class="mo mu">${esc(m.time)}</span>
+                <span>${esc(m.text)}</span>
+                <div class="meta">
+                  <span class="pl" style="--c:var(--${TYPE_COLORS[m.type] || 'acc'})">${esc(m.type)}</span>
+                  ${actorBadge(m.actor)}
+                </div>
+              </div>`
+              )
+              .join('') || '<p class="mu">No memory entries match the current filters.</p>'
+          }
+        </div>
+        <div class="pn digest">
+          <div class="h">Pinned · Argon digest #${d.number}</div>
+          <p style="margin:0 0 8px">${esc(d.summary)}</p>
+          <span class="mu" style="font-size:13px">Covers ${esc(d.range)}</span>
+        </div>
+      </div>`;
+  }
+
+  /* ---------- 5. Agents & MCP (F3) ---------- */
+  function renderAgents() {
+    const origin = window.location.origin;
+    const snippet = JSON.stringify(
+      {
+        mcpServers: {
+          'scrummaster-agent': {
+            url: `${origin}/mcp`,
+            headers: {
+              Authorization: 'Bearer YOUR_MCP_TOKEN',
+            },
+          },
+        },
+      },
+      null,
+      2
+    );
+
+    const agentsHtml = DATA.agents
+      .map(
+        (a) => `
+        <div class="li">
+          <span class="dot" style="--c:var(--${a.status})"></span>
+          <div class="grow">
+            <b class="mo" style="font-size:14px">${esc(a.id)}</b>
+            <span class="mu"> · ${esc(a.client)}</span>
+          </div>
+          <span class="mo">${esc(a.task)}</span>
+          <span class="mu" style="font-size:13px;white-space:nowrap">♥ ${esc(a.heartbeat)}</span>
+        </div>`
+      )
+      .join('');
+
+    const callsHtml = DATA.toolCalls
+      .map(
+        (c) => `
+        <div class="li">
+          <span class="mo mu">${esc(c.time)}</span>
+          <span class="mo" style="color:var(--mc);font-weight:500">${esc(c.tool)}</span>
+          <span class="grow mu" style="font-size:13px">${esc(c.detail)}</span>
+          <span class="mo">${esc(c.agent)}</span>
+        </div>`
+      )
+      .join('');
+
+    return `
+      <div class="ttl">
+        <h2>Agents &amp; MCP</h2>
+        <span class="chip">
+          <span class="dot" style="--c:${UI.healthOk ? 'var(--ok)' : 'var(--crit)'}"></span>
+          /healthz <b>${UI.healthOk ? `200 · ${UI.healthMs ?? 12} ms` : 'offline'}</b>
+        </span>
+      </div>
+      <div class="g2">
+        <div class="stackv">
+          <div class="pn">
+            <div class="h">Connected agents <small>${DATA.agents.length}</small></div>
+            <div class="list">${agentsHtml}</div>
+          </div>
+          <div class="pn">
+            <div class="h">Recent /mcp tool calls <small>${actorBadge('mcp')}</small></div>
+            <div class="list">${callsHtml}</div>
+          </div>
+        </div>
+        <div class="pn">
+          <div class="h">
+            Connect a coding agent
+            <button class="btn gh sm" data-act="copyMcp">Copy</button>
+          </div>
+          <pre id="mcp-json">${esc(snippet)}</pre>
+          <p class="mu" style="font-size:13px;margin:10px 0 0">
+            Paste into your coding agent's MCP config, then replace <span class="mo">YOUR_MCP_TOKEN</span> with the Bearer token from your environment.
+          </p>
+        </div>
+      </div>`;
+  }
+
+  /* ---------- 6. Checker & Approval Gate (F5) ---------- */
+  function renderChecker() {
+    const kinds = ['Artifact', 'PR', 'Release'];
+    const target = DATA.checker.targets[UI.checkerKind];
+    const passChecks = target.checks.filter((c) => c.status === 'pass').length;
+    const warnChecks = target.checks.filter((c) => c.status === 'warn').length;
+    const failChecks = target.checks.filter((c) => c.status === 'fail').length;
+    const passLenses = target.lenses.filter((l) => l.status === 'pass').length;
+    const warnLenses = target.lenses.filter((l) => l.status === 'warn').length;
+    const failLenses = target.lenses.filter((l) => l.status === 'fail').length;
+
+    const summaryLine = `Approver: ${target.approver} · Lenses: ${passLenses} pass${
+      warnLenses ? `, ${warnLenses} warn` : ''
+    }${failLenses ? `, ${failLenses} fail` : ''} · Checks: ${passChecks} pass${
+      warnChecks ? `, ${warnChecks} warn` : ''
+    }${failChecks ? `, ${failChecks} fail` : ''}`;
+
+    return `
+      <div class="ttl">
+        <h2>Checker &amp; Approval Gate</h2>
+        <div class="chips">
+          ${kinds
+            .map(
+              (k) =>
+                `<button class="fch${UI.checkerKind === k ? ' on' : ''}" data-kind="${k}">${k}</button>`
+            )
+            .join('')}
+          <span class="chip"><b>${esc(target.label)}</b></span>
+        </div>
+      </div>
+
+      <div class="g2">
+        <div class="stackv">
+          <div class="pn">
+            <div class="h">Deterministic checks <small>${esc(target.subtitle)}</small></div>
+            <div class="list">
+              ${target.checks
+                .map(
+                  (c) => `
+                <div class="li">
+                  <span class="grow">${esc(c.label)}</span>
+                  <span class="pl" style="--c:var(--${PILL_COLORS[c.status]})">${esc(c.status)}</span>
+                </div>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="lens">
+            ${target.lenses
+              .map(
+                (l) => `
+              <div class="pn">
+                <div class="h" style="margin:0 0 6px">
+                  <span>${esc(l.name)}</span>
+                  <span class="pl" style="--c:var(--${PILL_COLORS[l.status]})">${esc(l.status)}</span>
+                </div>
+                <details${l.status !== 'pass' ? ' open' : ''}>
+                  <summary>Argon rationale</summary>
+                  <p>${esc(l.rationale)}</p>
+                </details>
+              </div>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="pn" style="display:grid;gap:10px">
+          <div class="h">Human approval gate <small>${actorBadge('check')}</small></div>
+          <div class="mu" style="font-size:13px">${esc(target.commit)}</div>
+          <div class="hash">${esc(target.hash)}</div>
+          <div class="mu" style="font-size:13px">${esc(summaryLine)}</div>
+          ${
+            target.approved
+              ? `
+                <div style="display:grid;place-items:center;gap:6px;padding:10px 0">
+                  <span class="pl" style="--c:var(--ok);font-size:14px;padding:5px 14px">✓ Approved</span>
+                  <span class="mu" style="font-size:13px">Attestation written to memory #${target.approvedSeq}</span>
+                </div>`
+              : `<button class="btn" data-act="approve">Approve &amp; sign</button>`
+          }
+        </div>
+      </div>`;
+  }
+
+  /* ---------- Overlays: Command Palette, Task Drawer, Modals ---------- */
+  function renderOverlay() {
+    const root = document.getElementById('overlay-root');
+    if (!UI.overlay) {
+      root.innerHTML = '';
+      return;
+    }
+
+    if (UI.overlay.kind === 'cmd') {
+      const commands = [
+        ...PAGES.map(([key, label]) => ({
+          label: `Go to ${label}`,
+          hint: 'Navigation',
+          action: () => {
+            UI.page = key;
+            UI.overlay = null;
+            render();
+          },
+        })),
+        {
+          label: 'Create a new task',
+          hint: 'Project Home',
+          action: () => {
+            UI.overlay = { kind: 'newTask' };
+            renderOverlay();
+          },
+        },
+        {
+          label: 'Run Decision 1 auto-assign',
+          hint: 'Team Matching',
+          action: async () => {
+            UI.page = 'team';
+            UI.overlay = null;
+            await apiPost('/api/team/auto-assign');
+          },
+        },
+        {
+          label: 'Simulate HIGH meeting flag',
+          hint: 'Meeting Room',
+          action: async () => {
+            UI.page = 'meet';
+            UI.overlay = null;
+            await apiPost('/api/meeting/flag');
+          },
+        },
+      ];
+
+      const q = UI.cmdQuery.trim().toLowerCase();
+      const filtered = commands.filter(
+        (c) => !q || c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q)
+      );
+
+      root.innerHTML = `
+        <div class="backdrop" data-close="1">
+          <div class="cmd-modal" role="dialog" aria-label="Command bar">
+            <input id="cmd-input" class="cmd-input" type="text" placeholder="Type a command or page name..." value="${esc(
+              UI.cmdQuery
+            )}" />
+            <div class="cmd-list">
+              ${
+                filtered
+                  .map(
+                    (c, idx) => `
+                  <button class="cmd-item" data-cmd-idx="${idx}">
+                    <span>${esc(c.label)}</span>
+                    <span class="mu">${esc(c.hint)}</span>
+                  </button>`
+                  )
+                  .join('') || '<div class="mu" style="padding:12px">No matching commands</div>'
+              }
+            </div>
+          </div>
+        </div>`;
+
+      const input = document.getElementById('cmd-input');
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+        input.oninput = (e) => {
+          UI.cmdQuery = e.target.value;
+          renderOverlay();
+        };
+      }
+      root.querySelectorAll('[data-cmd-idx]').forEach((btn) => {
+        btn.onclick = () => filtered[Number(btn.dataset.cmdIdx)]?.action();
+      });
+      return;
+    }
+
+    if (UI.overlay.kind === 'newTask') {
+      root.innerHTML = `
+        <div class="backdrop" data-close="1">
+          <form id="new-task-form" class="modal" role="dialog" aria-label="New task">
+            <div class="h" style="margin:0">New task <button type="button" class="btn gh sm" data-close="1">Close</button></div>
+            <div class="field">
+              <label for="nt-title">Title</label>
+              <input id="nt-title" name="title" required placeholder="e.g. Add Redis retry backoff" />
+            </div>
+            <div class="field">
+              <label for="nt-col">Column</label>
+              <select id="nt-col" name="column">
+                ${COLUMNS.map((c) => `<option value="${c.key}">${c.label}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label for="nt-assignee">Assignee</label>
+              <select id="nt-assignee" name="assignee">
+                ${DATA.people.map((p) => `<option value="${p.initials}">${esc(p.name)} (${p.initials})</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label for="nt-pts">Story points (Fibonacci)</label>
+              <select id="nt-pts" name="points">
+                <option value="1">1 pt</option>
+                <option value="2">2 pts</option>
+                <option value="3" selected>3 pts</option>
+                <option value="5">5 pts</option>
+                <option value="8">8 pts</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="nt-dep">Depends on (optional)</label>
+              <select id="nt-dep" name="dependsOn">
+                <option value="">None</option>
+                ${DATA.tasks.map((t) => `<option value="${esc(t.id)}">${esc(t.id)} · ${esc(t.title)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label for="nt-notes">Notes</label>
+              <textarea id="nt-notes" name="notes" rows="2" placeholder="Optional context for shared project memory"></textarea>
+            </div>
+            <div class="chips" style="justify-content:flex-end">
+              <button type="button" class="btn gh" data-close="1">Cancel</button>
+              <button type="submit" class="btn">Create task</button>
+            </div>
+          </form>
+        </div>`;
+      document.getElementById('nt-title')?.focus();
+      document.getElementById('new-task-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const dep = fd.get('dependsOn');
+        UI.overlay = null;
+        await apiPost('/api/tasks', {
+          title: fd.get('title'),
+          column: fd.get('column'),
+          assignee: fd.get('assignee'),
+          points: Number(fd.get('points')) || 3,
+          dependsOn: dep ? [dep] : [],
+          notes: fd.get('notes'),
+        });
+      };
+      return;
+    }
+
+    if (UI.overlay.kind === 'override') {
+      root.innerHTML = `
+        <div class="backdrop" data-close="1">
+          <form id="override-form" class="modal" role="dialog" aria-label="Log override">
+            <div class="h" style="margin:0">Log human override <button type="button" class="btn gh sm" data-close="1">Close</button></div>
+            <div class="field">
+              <label for="ov-who">Who overrode</label>
+              <select id="ov-who" name="initials">
+                ${DATA.people.map((p) => `<option value="${p.initials}">${esc(p.name)} (${p.initials})</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label for="ov-title">Change</label>
+              <input id="ov-title" name="title" required placeholder="e.g. Moved T-27 from Chloe to Dev" />
+            </div>
+            <div class="field">
+              <label for="ov-reason">Reason</label>
+              <textarea id="ov-reason" name="reason" rows="2" required placeholder="Why this beats the Decision 1 score"></textarea>
+            </div>
+            <div class="chips" style="justify-content:flex-end">
+              <button type="button" class="btn gh" data-close="1">Cancel</button>
+              <button type="submit" class="btn">Save override</button>
+            </div>
+          </form>
+        </div>`;
+      document.getElementById('ov-title')?.focus();
+      document.getElementById('override-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        UI.overlay = null;
+        await apiPost('/api/team/override', {
+          initials: fd.get('initials'),
+          title: fd.get('title'),
+          reason: fd.get('reason'),
+        });
+      };
+      return;
+    }
+
+    if (UI.overlay.kind === 'task') {
+      const task = DATA.tasks.find((t) => t.id === UI.overlay.taskId);
+      if (!task) {
+        UI.overlay = null;
+        root.innerHTML = '';
+        return;
+      }
+      const colInfo = COLUMNS.find((c) => c.key === task.column) || COLUMNS[0];
+      const linkedMem = DATA.memory.filter((m) => m.text.includes(task.id));
+      const depsHtml = renderDepChips(task);
+      const pct = task.progress ?? 0;
+
+      root.innerHTML = `
+        <div class="backdrop drawer-wrap" data-close="1">
+          <aside class="drawer" role="dialog" aria-label="Task details">
+            <div class="drawer-head">
+              <div class="drawer-id">
+                <span class="mo" style="font-weight:600;color:var(--ink)">${esc(task.id)}</span>
+                <span class="pts-tag">${task.points ?? 3} pts</span>
+                ${task.blocked ? '<span class="tag">HIGH Blocker</span>' : ''}
+              </div>
+              <button class="drawer-close" data-close="1" aria-label="Close">×</button>
+            </div>
+
+            <div class="drawer-body">
+              <h3 class="drawer-title">${esc(task.title)}</h3>
+
+              <div class="prop-grid">
+                <span class="prop-k">Status</span>
+                <span class="prop-v">
+                  <span class="chip" style="padding:2px 9px;font-size:12px"><b>${esc(colInfo.label)}</b></span>
+                  <span class="mu" style="font-size:12px;font-weight:400">Drag card on board to move</span>
+                </span>
+
+                <span class="prop-k">Assignee</span>
+                <span class="prop-v">${personPill(task.assignee)}</span>
+
+                <span class="prop-k">Story points</span>
+                <span class="prop-v"><span class="mo">${task.points ?? 3} pts</span></span>
+
+                <span class="prop-k">Last touched</span>
+                <span class="prop-v">${actorBadge(task.actor)}</span>
+              </div>
+
+              <div class="mcp-prog-box">
+                <div class="mcp-prog-top">
+                  <span style="display:inline-flex;align-items:center;gap:6px;font-weight:500">
+                    <span class="dot" style="--c:var(--mc)"></span>
+                    MCP completion
+                  </span>
+                  <span class="mcp-prog-pct">${pct}%</span>
+                </div>
+                <div class="pct-bar" style="height:7px">
+                  <i style="width:${pct}%;--c:${progressColor(task)}"></i>
+                </div>
+                <span class="mu" style="font-size:12px">Auto-updated by coding agents via <span class="mo">/mcp</span></span>
+              </div>
+
+              <div>
+                <div class="drawer-sec-label">Description</div>
+                <div class="desc-box">${esc(task.notes)}</div>
+              </div>
+
+              ${
+                depsHtml
+                  ? `<div>
+                      <div class="drawer-sec-label">Dependencies</div>
+                      ${depsHtml}
+                    </div>`
+                  : ''
+              }
+
+              <div>
+                <div class="drawer-sec-label">Linked memory entries (${linkedMem.length})</div>
+                ${
+                  linkedMem
+                    .map(
+                      (m) => `
+                    <div style="padding:8px 0;border-top:1px solid var(--ln);font-size:13px">
+                      <div class="chips" style="margin-bottom:4px">
+                        <span class="mo mu">#${m.seq}</span>
+                        <span class="mo mu">${esc(m.time)}</span>
+                        ${actorBadge(m.actor)}
+                      </div>
+                      <div>${esc(m.text)}</div>
+                    </div>`
+                    )
+                    .join('') || '<p class="mu" style="margin:0;font-size:13px">No memory entries reference this feature yet.</p>'
+                }
+              </div>
+            </div>
+
+            <div class="drawer-foot">
+              <button class="btn gh sm" id="td-block">${task.blocked ? 'Clear blocker' : 'Flag HIGH blocker'}</button>
+              <button class="btn sm" id="td-go-check">Open Checker Gate</button>
+            </div>
+          </aside>
+        </div>`;
+
+      document.getElementById('td-block').onclick = () =>
+        apiPatch(`/api/tasks/${task.id}`, { blocked: !task.blocked });
+      document.getElementById('td-go-check').onclick = () => {
+        UI.overlay = null;
+        UI.page = 'check';
+        render();
+      };
+    }
+  }
+
+  /* ---------- Live Waveform Loop for Meeting Room ---------- */
+  function syncWaveLoop() {
+    if (waveTimer) {
+      clearInterval(waveTimer);
+      waveTimer = null;
+    }
+    if (UI.page === 'meet' && DATA?.meeting?.micOn) {
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduced) return;
+      waveTimer = setInterval(() => {
+        const wave = document.getElementById('live-wave');
+        if (!wave) return;
+        const maxH = DATA.meeting.interjecting ? 42 : 28;
+        wave.querySelectorAll('i').forEach((bar) => {
+          bar.style.height = `${Math.round(6 + Math.random() * maxH)}px`;
+        });
+      }, 260);
+    }
+  }
+
+  /* ---------- Render ---------- */
+  const VIEWS = {
+    home: renderHome,
+    team: renderTeam,
+    meet: renderMeeting,
+    mem: renderMemory,
+    agents: renderAgents,
+    check: renderChecker,
+  };
+
+  function render() {
+    if (!DATA) return;
+    const app = document.getElementById('app');
+    const prevScroll = app.querySelector('.main')?.scrollTop || 0;
+    const prevBoardScroll = app.querySelector('#kanban-board')?.scrollTop || 0;
+    app.innerHTML =
+      renderSidebar() +
+      renderTopbar() +
+      `<main class="main${UI.page === 'home' ? ' home-locked' : ''}">${VIEWS[UI.page]()}</main>`;
+    if (UI.lastPage === UI.page) {
+      const m = app.querySelector('.main');
+      if (m) m.scrollTop = prevScroll;
+      const b = app.querySelector('#kanban-board');
+      if (b) b.scrollTop = prevBoardScroll;
+    }
+    UI.lastPage = UI.page;
+    renderOverlay();
+    syncWaveLoop();
+  }
+
+  /* ---------- Board Dependency Hover Highlighting ---------- */
+  function clearDepHighlight() {
+    document.querySelectorAll('#kanban-board .card').forEach((el) => {
+      el.classList.remove('dep-focus', 'dep-up', 'dep-down', 'dep-fade');
+    });
+  }
+
+  function highlightDeps(taskId) {
+    const task = DATA?.tasks?.find((t) => t.id === taskId);
+    if (!task) return;
+    const up = new Set(task.dependsOn || []);
+    const down = new Set(task.blocks || []);
+    if (!up.size && !down.size) return;
+
+    document.querySelectorAll('#kanban-board .card').forEach((el) => {
+      const id = el.dataset.task;
+      el.classList.remove('dep-focus', 'dep-up', 'dep-down', 'dep-fade');
+      if (id === taskId) el.classList.add('dep-focus');
+      else if (up.has(id)) el.classList.add('dep-up');
+      else if (down.has(id)) el.classList.add('dep-down');
+      else el.classList.add('dep-fade');
+    });
+  }
+
+  document.addEventListener('mouseover', (e) => {
+    const card = e.target.closest('#kanban-board .card');
+    if (card && card.dataset.task) {
+      highlightDeps(card.dataset.task);
+    }
+  });
+
+  document.addEventListener('mouseout', (e) => {
+    const card = e.target.closest('#kanban-board .card');
+    if (card && !card.contains(e.relatedTarget)) {
+      clearDepHighlight();
+    }
+  });
+
+  /* ---------- Drag & Drop Between Board Columns ---------- */
+  let draggedTaskId = null;
+
+  document.addEventListener('dragstart', (e) => {
+    const card = e.target.closest('#kanban-board .card');
+    if (!card || e.target.closest('[data-stop-card]')) return;
+    draggedTaskId = card.dataset.task;
+    card.classList.add('dragging');
+    clearDepHighlight();
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', draggedTaskId);
+    }
+  });
+
+  document.addEventListener('dragend', (e) => {
+    const card = e.target.closest('#kanban-board .card');
+    if (card) card.classList.remove('dragging');
+    document.querySelectorAll('.board-col.drag-over').forEach((c) => c.classList.remove('drag-over'));
+    draggedTaskId = null;
+  });
+
+  document.addEventListener('dragover', (e) => {
+    const col = e.target.closest('.board-col[data-drop-col]');
+    if (!col || !draggedTaskId) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    col.classList.add('drag-over');
+  });
+
+  document.addEventListener('dragleave', (e) => {
+    const col = e.target.closest('.board-col[data-drop-col]');
+    if (col && !col.contains(e.relatedTarget)) {
+      col.classList.remove('drag-over');
+    }
+  });
+
+  document.addEventListener('drop', async (e) => {
+    const col = e.target.closest('.board-col[data-drop-col]');
+    if (!col) return;
+    e.preventDefault();
+    col.classList.remove('drag-over');
+    const taskId = draggedTaskId || e.dataTransfer?.getData('text/plain');
+    const targetCol = col.dataset.dropCol;
+    draggedTaskId = null;
+    if (!taskId || !targetCol) return;
+    const task = DATA?.tasks?.find((t) => t.id === taskId);
+    if (task && task.column !== targetCol) {
+      await apiPatch(`/api/tasks/${taskId}`, { column: targetCol });
+    }
+  });
+
+  /* ---------- Inline Card Assignee Dropdown ---------- */
+  document.addEventListener('change', async (e) => {
+    const sel = e.target.closest('[data-card-assignee]');
+    if (!sel) return;
+    e.stopPropagation();
+    const taskId = sel.dataset.cardAssignee;
+    await apiPatch(`/api/tasks/${taskId}`, { assignee: sel.value });
+  });
+
+  /* ---------- Global Events ---------- */
+  document.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-stop-card]')) {
+      return;
+    }
+
+    if (e.target.dataset.close) {
+      UI.overlay = null;
+      UI.cmdQuery = '';
+      renderOverlay();
+      return;
+    }
+
+    const depBtn = e.target.closest('[data-dep-jump]');
+    if (depBtn && DATA.tasks.some((t) => t.id === depBtn.dataset.depJump)) {
+      e.stopPropagation();
+      UI.overlay = { kind: 'task', taskId: depBtn.dataset.depJump };
+      renderOverlay();
+      return;
+    }
+
+    const taskEl = e.target.closest('[data-task]');
+    if (taskEl && DATA.tasks.some((t) => t.id === taskEl.dataset.task)) {
+      UI.overlay = { kind: 'task', taskId: taskEl.dataset.task };
+      renderOverlay();
+      return;
+    }
+
+    const btn = e.target.closest('[data-p],[data-act],[data-ftype],[data-factor],[data-kind],[data-open]');
+    if (!btn) return;
+
+    if (btn.dataset.p) {
+      UI.page = btn.dataset.p;
+      render();
+      return;
+    }
+    if (btn.dataset.open) {
+      UI.overlay = { kind: btn.dataset.open };
+      UI.cmdQuery = '';
+      renderOverlay();
+      return;
+    }
+    if (btn.dataset.ftype) {
+      UI.memTypeFilter = btn.dataset.ftype;
+      render();
+      return;
+    }
+    if (btn.dataset.factor) {
+      UI.memActorFilter = btn.dataset.factor;
+      render();
+      return;
+    }
+    if (btn.dataset.kind) {
+      UI.checkerKind = btn.dataset.kind;
+      render();
+      return;
+    }
+
+    const act = btn.dataset.act;
+    if (act === 'toggleBlockers') {
+      UI.blockersOnly = !UI.blockersOnly;
+      render();
+    } else if (act === 'assign') {
+      await apiPost('/api/team/auto-assign');
+    } else if (act === 'mic') {
+      DATA.meeting.micOn = !DATA.meeting.micOn;
+      if (!DATA.meeting.micOn) DATA.meeting.interjecting = false;
+      render();
+    } else if (act === 'flag') {
+      await apiPost('/api/meeting/flag');
+    } else if (act === 'approve') {
+      await apiPost('/api/checker/approve', { kind: UI.checkerKind });
+    } else if (act === 'copyMcp') {
+      const pre = document.getElementById('mcp-json');
+      if (pre && navigator.clipboard) {
+        await navigator.clipboard.writeText(pre.textContent);
+        btn.textContent = 'Copied';
+        setTimeout(() => {
+          btn.textContent = 'Copy';
+        }, 1400);
+      }
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      UI.overlay = UI.overlay?.kind === 'cmd' ? null : { kind: 'cmd' };
+      UI.cmdQuery = '';
+      renderOverlay();
+    } else if (e.key === 'Escape' && UI.overlay) {
+      UI.overlay = null;
+      UI.cmdQuery = '';
+      renderOverlay();
+    }
+  });
+
+  /* ---------- Boot ---------- */
+  async function init() {
+    await Promise.all([loadState(), fetchHealth()]);
+    render();
+  }
+
+  init();
+})();
