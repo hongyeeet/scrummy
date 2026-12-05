@@ -76,6 +76,35 @@ Add the hosted `/mcp` endpoint (streamable HTTP) to your coding agent's MCP conf
 Available MCP tools: `claim_task`, `report_progress`, `flag_blocker`, `add_dependency`, `log_decision`, `append_memory_note`, `request_check`.
 Available MCP resources: `get_context`, `get_task_brief`.
 
+## CI/CD & Team Development
+
+### Automatic Deploys (GitHub Actions → Cloud Run)
+
+Every Pull Request into `main` runs import checks and `pytest` via [.github/workflows/deploy.yml](.github/workflows/deploy.yml). Merging into `main` automatically builds the Docker image, pushes it to Artifact Registry (`asia-southeast1`), and deploys to Cloud Run with the shared Secret Manager secrets (`GEMINI_API_KEY`, `MCP_TOKEN`).
+
+**One-time GitHub setup (repo owner):**
+1. Create a GCP service account in `justbuildlah26sin-6567` with roles: `Cloud Run Admin`, `Artifact Registry Writer`, `Service Account User`.
+2. Download a JSON key for that service account and add it in **GitHub → Settings → Secrets and variables → Actions → New repository secret** as `GCP_SA_KEY`.
+
+### Teammate Onboarding (Using Shared GCP Secrets)
+
+1. Clone the repo and create a feature branch (`git checkout -b feat/your-feature`).
+2. Install dependencies:
+   ```bash
+   python -m venv .venv
+   pip install -r requirements.txt
+   ```
+3. Pull the shared project secrets (`GEMINI_API_KEY`, `MCP_TOKEN`) from Google Cloud Secret Manager into a local git-ignored `.env`:
+   ```bash
+   gcloud auth login
+   python scripts/sync_env.py
+   ```
+   *(Requires the project owner to grant your Google account `Secret Manager Secret Accessor` in GCP IAM.)*
+4. Run locally:
+   ```bash
+   uvicorn app.main:app --host 0.0.0.0 --port 8080 --reload
+   ```
+
 ## License
 
 Licensed under the [MIT License](LICENSE).
