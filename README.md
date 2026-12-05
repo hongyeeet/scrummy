@@ -46,7 +46,7 @@ gcloud run deploy scrummaster-agent \
   --allow-unauthenticated \
   --min-instances 1 \
   --max-instances 1 \
-  --set-env-vars STORE_BACKEND=memory,ARGON_MODEL=gemini-4-argon,DECISION_MODEL=gemini-decision-1,LIVE_MODEL=gemini-3.8-live \
+  --set-env-vars STORE_BACKEND=memory,ARGON_MODEL=gemini-4-argon,DECISION_MODEL=gemini-decision-1,LIVE_MODEL=gemini-4-live \
   --set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest,MCP_TOKEN=MCP_TOKEN:latest
 ```
 

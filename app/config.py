@@ -1,0 +1,28 @@
+"""Centralized environment-driven configuration for ScrumMaster Agent."""
+
+from functools import lru_cache
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    gemini_api_key: str = ""
+    mcp_token: str = ""
+    argon_model: str = "gemini-4-argon"
+    decision_model: str = "gemini-decision-1"
+    live_model: str = "gemini-4-live"
+    tts_model: str = "gemini-3.8-flash-tts"
+    store_backend: str = "memory"
+    snapshot_path: str = "data/snapshot.json"
+    port: int = 8080
+    app_env: str = "production"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

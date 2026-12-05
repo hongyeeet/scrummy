@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ScrumMaster Agent — Live Meeting &amp; Knowledge Graph</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo-dot"></div>
+      <div>
+        <h1>ScrumMaster Agent</h1>
+        <span class="subtitle" id="project-goal">Loading project memory...</span>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="pill pill-live" id="badge-live">Gemini 4 Live</span>
+      <span class="pill pill-decision">Decision 1</span>
+      <span class="pill pill-argon">Gemini 4 Argon</span>
+      <span class="pill pill-mem" id="memory-version">Memory v0</span>
+      <span class="pill pill-slack" id="slack-badge">Slack: --</span>
+      <nav class="tabs">
+        <button class="tab active" data-tab="meeting">Meeting Room</button>
+        <button class="tab" data-tab="memory">Shared Memory</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="view-meeting" class="meeting-grid">
+    <!-- LEFT PANE: Live Voice + Speaker Memory + Transcript -->
+    <section class="pane pane-left">
+      <div class="pane-header">
+        <div>
+          <h2>Live Voice &amp; Transcript</h2>
+          <span class="muted" id="ws-status">No active meeting</span>
+        </div>
+        <div class="btn-row">
+          <button id="btn-start-meeting" class="btn btn-primary">Start Meeting</button>
+          <button id="btn-end-meeting" class="btn btn-ghost" disabled>End &amp; Recap</button>
+        </div>
+      </div>
+
+      <div class="voice-controls">
+        <button id="btn-mic" class="btn btn-mic" disabled>Start Mic (Gemini 4 Live)</button>
+        <div class="gate-indicator" id="gate-indicator">
+          <span class="dot"></span>
+          <span id="gate-text">SILENT BY DEFAULT</span>
+        </div>
+      </div>
+
+      <div class="speaker-bar">
+        <span class="label">Active Speaker Memory:</span>
+        <div id="speaker-chips" class="chip-row"></div>
+      </div>
+
+      <div id="interim-box" class="interim hidden"></div>
+      <div id="transcript-feed" class="transcript-feed">
+        <div class="empty-state">
+          Start a meeting, speak with <strong>"This is Ben speaking..."</strong>, or paste a standup transcript below.
+        </div>
+      </div>
+
+      <div class="input-dock">
+        <div class="single-input">
+          <input id="utterance-input" type="text" placeholder='Say or type: "This is Ben speaking, I am blocked on..."' />
+          <button id="btn-send-utterance" class="btn btn-primary" disabled>Send</button>
+        </div>
+        <details class="bulk-details">
+          <summary>Paste / Upload Standup Transcript (Fallback)</summary>
+          <textarea id="bulk-transcript" rows="4" placeholder="Paste multi-line transcript here..."></textarea>
+          <div class="btn-row">
+            <button id="btn-sample-transcript" class="btn btn-ghost">Load Sample Standup</button>
+            <button id="btn-run-bulk" class="btn btn-primary" disabled>Analyze Transcript</button>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- CENTER PANE: Live Knowledge Graph -->
+    <section class="pane pane-center">
+      <div class="pane-header">
+        <div>
+          <h2>Live Knowledge Graph</h2>
+          <span class="muted">Members · Tasks · Blockers · Dependencies · Decisions · Deadlines</span>
+        </div>
+        <div class="legend">
+          <span class="leg leg-member">Member</span>
+          <span class="leg leg-task">Task</span>
+          <span class="leg leg-blocker">Blocker</span>
+          <span class="leg leg-decision">Decision</span>
+          <span class="leg leg-deadline">Deadline</span>
+        </div>
+      </div>
+      <div class="graph-wrap">
+        <svg id="knowledge-graph" viewBox="0 0 860 560"></svg>
+      </div>
+      <div id="node-inspector" class="node-inspector">
+        Click any node in the graph to inspect provenance, owner, dependencies, and blockers.
+      </div>
+    </section>
+
+    <!-- RIGHT PANE: Live 4-Bucket Summary + Backlog Facilitator -->
+    <section class="pane pane-right">
+      <div class="pane-header">
+        <div>
+          <h2>Live AI Summary &amp; Backlog</h2>
+          <span class="muted">Decision 1 (p &ge; 0.70 propose · p &ge; 0.90 auto)</span>
+        </div>
+        <button id="btn-lead-next" class="btn btn-accent" disabled>Lead Next Item</button>
+      </div>
+
+      <div class="ask-box">
+        <input id="ask-input" type="text" placeholder='Ask Scrum Master: "Who is blocking Cloud Run deploy?"' />
+        <button id="btn-ask" class="btn btn-primary" disabled>Ask</button>
+      </div>
+      <div id="agent-reply-box" class="agent-reply hidden"></div>
+
+      <div class="buckets" id="flag-buckets">
+        <div class="bucket">
+          <h3>Blockers <span class="count" id="cnt-blocker">0</span></h3>
+          <div id="list-blocker" class="flag-list"></div>
+        </div>
+        <div class="bucket">
+          <h3>Dependencies <span class="count" id="cnt-dependency">0</span></h3>
+          <div id="list-dependency" class="flag-list"></div>
+        </div>
+        <div class="bucket">
+          <h3>Deadlines <span class="count" id="cnt-deadline">0</span></h3>
+          <div id="list-deadline" class="flag-list"></div>
+        </div>
+        <div class="bucket">
+          <h3>Decisions <span class="count" id="cnt-decision">0</span></h3>
+          <div id="list-decision" class="flag-list"></div>
+        </div>
+      </div>
+
+      <div class="coverage-box">
+        <h3>Backlog Coverage <span class="count" id="cnt-missing">0 missing</span></h3>
+        <div id="coverage-list" class="coverage-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <main id="view-memory" class="memory-view hidden">
+    <section class="pane">
+      <div class="pane-header">
+        <div>
+          <h2>Shared Project Memory (Event-Sourced)</h2>
+          <span class="muted" id="memory-digest">Loading digest...</span>
+        </div>
+        <button id="btn-refresh-memory" class="btn btn-ghost">Refresh</button>
+      </div>
+      <div id="memory-timeline" class="memory-timeline"></div>
+    </section>
+  </main>
+
+  <script src="/static/meeting.js"></script>
+</body>
+</html>
