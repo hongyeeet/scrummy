@@ -213,6 +213,15 @@ class ProjectTools:
             ],
         }
 
+    def recall_memory(self, query: str, top_k: int = 6) -> dict[str, Any]:
+        """Semantic recall over Shared Project Memory + linked ontology triples."""
+        hits = self._memory.recall(query=query, top_k=top_k)
+        return {"query": query, "hits": hits, "count": len(hits)}
+
+    def query_ontology(self, entity_name: str) -> dict[str, Any]:
+        """Walk 1-hop typed ontology graph around any member, task, decision, blocker, or artifact."""
+        return self._memory.ontology.query_entity(entity_name)
+
     # ------------------------------------------------------------------
     # CRITICAL PATH & CYCLE DETECTION
     # ------------------------------------------------------------------

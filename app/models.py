@@ -183,7 +183,56 @@ class MemoryEntry(BaseModel):
     version: int = 1
     supersedes_id: str | None = None
     status: Literal["active", "superseded", "disputed"] = "active"
+    embedding: list[float] = Field(default_factory=list)
     last_confirmed: str = Field(default_factory=utc_now_iso)
+    created_at: str = Field(default_factory=utc_now_iso)
+
+
+OntologyEntityType = Literal[
+    "Member",
+    "Task",
+    "Decision",
+    "Blocker",
+    "Deadline",
+    "Artifact",
+    "Risk",
+    "Speaker",
+]
+
+OntologyRelationType = Literal[
+    "OWNS",
+    "DEPENDS_ON",
+    "BLOCKED_BY",
+    "DECIDED_BY",
+    "AFFECTS",
+    "SUPERSEDES",
+    "CONTRADICTS",
+    "DUE_AT",
+    "SPOKEN_AS",
+]
+
+
+class OntologyEntity(BaseModel):
+    id: str
+    entity_type: OntologyEntityType
+    label: str
+    status: str = "active"
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    source_memory_ids: list[str] = Field(default_factory=list)
+
+
+class OntologyTriple(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("tri"))
+    subject_id: str
+    subject_type: OntologyEntityType
+    subject_label: str
+    predicate: OntologyRelationType
+    object_id: str
+    object_type: OntologyEntityType
+    object_label: str
+    confidence: float = 1.0
+    source_memory_id: str = ""
+    status: Literal["active", "superseded", "disputed"] = "active"
     created_at: str = Field(default_factory=utc_now_iso)
 
 

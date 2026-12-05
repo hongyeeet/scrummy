@@ -168,4 +168,57 @@ def test_http_endpoints():
             assert u["utterance"]["speaker"] == "Ben"
             assert len(u["new_flags"]) >= 1
 
+            # Verify semantic recall & ontology HTTP endpoints
+            ont = (await client.get("/api/memory/ontology")).json()
+            assert ont["stats"]["total_entities"] > 0
+            assert ont["stats"]["total_triples"] > 0
+
+            rec = (await client.get("/api/memory/recall", params={"q": "Cloud Run Secret Manager"})).json()
+            assert rec["count"] >= 1
+
     asyncio.run(_run())
+
+
+def test_semantic_recall_ontology_and_auto_supersede():
+    _, memory, tools, _, path = _fresh_stack()
+    try:
+        d1 = memory.append(
+            entry_type="decision",
+            text="Use Firestore database for project state storage on Cloud Run.",
+            author_kind="human",
+            author_name="Ben",
+            source="test",
+        )
+        d2 = memory.append(
+            entry_type="decision",
+            text="Switch to in-memory JSON snapshot instead of Firestore database for project state storage on Cloud Run.",
+            author_kind="human",
+            author_name="Sarah",
+            source="test",
+        )
+        assert d2.supersedes_id == d1.id
+        diff = memory.get_diff(d2.id)
+        assert diff["supersedes"]["status"] == "superseded"
+
+        # Semantic recall returns active match
+        hits = memory.recall("in-memory JSON snapshot Cloud Run", top_k=5)
+        assert len(hits) >= 1
+        assert hits[0]["id"] == d2.id
+
+        # Ontology graph includes SUPERSEDES edge and entity query works
+        ont = memory.ontology.build_ontology_view()
+        preds = {t["predicate"] for t in ont["triples"]}
+        assert {"OWNS", "DEPENDS_ON", "BLOCKED_BY", "DECIDED_BY", "SUPERSEDES"}.issubset(preds)
+
+        ben_graph = tools.query_ontology("Ben")
+        assert len(ben_graph["matches"]) >= 1
+        assert len(ben_graph["triples"]) >= 1
+
+        # Human dispute + re-confirm governance
+        disputed = memory.dispute_entry(d2.id, "Needs load test", by="Alex")
+        assert disputed["status"] == "disputed"
+        confirmed = memory.confirm_entry(d2.id, by="Ben")
+        assert confirmed["status"] == "active"
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)

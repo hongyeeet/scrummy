@@ -72,6 +72,22 @@ function bindEvents() {
   $("ask-input").addEventListener("keydown", (e) => { if (e.key === "Enter") askScrumMaster(); });
   $("btn-lead-next").addEventListener("click", leadNextItem);
   $("btn-refresh-memory").addEventListener("click", loadMemory);
+  $("btn-force-digest").addEventListener("click", forceDigest);
+  $("btn-recall").addEventListener("click", runSemanticRecall);
+  $("recall-input").addEventListener("keydown", (e) => { if (e.key === "Enter") runSemanticRecall(); });
+  $("btn-clear-recall").addEventListener("click", () => {
+    $("recall-input").value = "";
+    $("recall-results").classList.add("hidden");
+  });
+  $("btn-add-memory").addEventListener("click", addManualMemory);
+  document.querySelectorAll("#mem-status-filters .chip").forEach((c) => {
+    c.addEventListener("click", () => {
+      document.querySelectorAll("#mem-status-filters .chip").forEach((x) => x.classList.remove("active"));
+      c.classList.add("active");
+      state.memStatusFilter = c.dataset.status;
+      loadMemory();
+    });
+  });
 }
 
 function renderSpeakerChips() {
@@ -504,29 +520,236 @@ function playPcm24k(b64) {
   state.nextPlayTime = start + buf.duration;
 }
 
-/* ---------------- MEMORY VIEW ---------------- */
+/* ---------------- SEMANTIC MEMORY & ONTOLOGY GRAPH VIEW ---------------- */
+state.memStatusFilter = "all";
+state.ontologyTypeFilter = "all";
+
 async function refreshMemoryBadge() {
   const mem = await api("/api/memory");
   $("memory-version").textContent = `Memory v${mem.version}`;
 }
 
 async function loadMemory() {
-  const mem = await api("/api/memory");
+  const statusQ = state.memStatusFilter && state.memStatusFilter !== "all" ? `?status=${state.memStatusFilter}` : "";
+  const ontQ = state.ontologyTypeFilter && state.ontologyTypeFilter !== "all" ? `?entity_type=${state.ontologyTypeFilter}` : "";
+  const [mem, ont] = await Promise.all([
+    api(`/api/memory${statusQ}`),
+    api(`/api/memory/ontology${ontQ}`),
+  ]);
   $("memory-version").textContent = `Memory v${mem.version}`;
   $("memory-digest").textContent = mem.digest;
+  renderMemoryTimeline(mem.entries || []);
+  renderOntologyView(ont);
+}
+
+function renderMemoryTimeline(entries) {
   const wrap = $("memory-timeline");
   wrap.innerHTML = "";
-  (mem.entries || []).forEach((e) => {
+  if (!entries.length) {
+    wrap.innerHTML = `<div class="empty-state">No memory entries match this filter.</div>`;
+    return;
+  }
+  entries.forEach((e) => {
     const card = document.createElement("div");
-    card.className = "mem-card";
+    card.className = `mem-card ${e.status}`;
+    const staleTag = e.stale ? " · STALE" : "";
+    const embTag = e.has_embedding ? " · embedded" : "";
     card.innerHTML = `
       <div class="mem-meta">
-        <span><strong>v${e.version}</strong> · ${e.type.toUpperCase()} · ${escapeHtml(e.author.name)} (${e.author.kind})</span>
-        <span>${e.status} · ${escapeHtml(e.source)}</span>
+        <span><strong>v${e.version}</strong> · ${e.type.toUpperCase()} · ${escapeHtml(e.author.name)} (${e.author.kind})${staleTag}${embTag}</span>
+        <span>${e.status.toUpperCase()} · ${escapeHtml(e.source)}</span>
       </div>
       <div>${escapeHtml(e.text)}</div>
+      <div class="mem-actions"></div>
     `;
+    const acts = card.querySelector(".mem-actions");
+    acts.appendChild(makeBtn("Confirm", async () => {
+      await api(`/api/memory/${e.id}/confirm`, { method: "POST" });
+      loadMemory();
+    }));
+    acts.appendChild(makeBtn("Supersede", async () => {
+      const nextText = prompt("Enter corrected/updated statement to supersede this memory:", e.text);
+      if (!nextText || !nextText.trim()) return;
+      await api(`/api/memory/${e.id}/supersede`, {
+        method: "POST",
+        body: JSON.stringify({ new_text: nextText.trim(), by: "human" }),
+      });
+      loadMemory();
+    }));
+    acts.appendChild(makeBtn("Dispute", async () => {
+      const reason = prompt("Reason for disputing this memory entry:", "Needs verification");
+      if (!reason) return;
+      await api(`/api/memory/${e.id}/dispute`, {
+        method: "POST",
+        body: JSON.stringify({ reason, by: "human" }),
+      });
+      loadMemory();
+    }));
+    if (e.supersedes_id || e.status === "superseded") {
+      acts.appendChild(makeBtn("View Diff", async () => {
+        const diff = await api(`/api/memory/${e.id}/diff`);
+        const drawer = $("diff-drawer");
+        drawer.classList.remove("hidden");
+        drawer.innerHTML = `<strong>Supersede Diff (${e.id})</strong><br/>` +
+          (diff.supersedes ? `<span class="muted">BEFORE (v${diff.supersedes.version}):</span> ${escapeHtml(diff.supersedes.text)}<br/>` : "") +
+          `<span style="color:var(--green);">CURRENT (v${diff.current.version}):</span> ${escapeHtml(diff.current.text)}`;
+      }));
+    }
     wrap.appendChild(card);
+  });
+}
+
+async function runSemanticRecall() {
+  const q = $("recall-input").value.trim();
+  if (!q) return;
+  const res = await api(`/api/memory/recall?q=${encodeURIComponent(q)}&top_k=6`);
+  const box = $("recall-results");
+  box.classList.remove("hidden");
+  box.innerHTML = "";
+  if (!res.hits.length) {
+    box.innerHTML = `<div class="muted">No matching semantic memories for "${escapeHtml(q)}".</div>`;
+    return;
+  }
+  res.hits.forEach((h) => {
+    const row = document.createElement("div");
+    row.className = "mem-card";
+    row.innerHTML = `
+      <div class="mem-meta">
+        <span><strong>sim=${h.similarity}</strong> · v${h.version} ${h.type.toUpperCase()} (${escapeHtml(h.author.name)})</span>
+        <span>${(h.ontology_triples || []).length} triples</span>
+      </div>
+      <div>${escapeHtml(h.text)}</div>
+    `;
+    box.appendChild(row);
+  });
+}
+
+async function addManualMemory() {
+  const text = $("new-mem-text").value.trim();
+  const type = $("new-mem-type").value;
+  if (!text) return;
+  $("new-mem-text").value = "";
+  await api("/api/memory/entries", {
+    method: "POST",
+    body: JSON.stringify({ type, text, author_name: "human" }),
+  });
+  loadMemory();
+}
+
+async function forceDigest() {
+  await api("/api/memory/digest", { method: "POST" });
+  loadMemory();
+}
+
+function renderOntologyView(ont) {
+  const s = ont.stats || {};
+  $("ontology-stats").textContent = `${s.total_entities || 0} entities · ${s.total_triples || 0} triples · ${s.supersedes || 0} supersedes · ${s.contradictions || 0} contradictions`;
+
+  // Entity class filter chips
+  const filterWrap = $("ontology-type-filters");
+  filterWrap.innerHTML = "";
+  const classes = ["all", ...Object.keys(ont.schema_counts || {})];
+  classes.forEach((cls) => {
+    const chip = document.createElement("button");
+    chip.className = "chip" + (state.ontologyTypeFilter === cls ? " active" : "");
+    chip.textContent = cls === "all" ? "All" : `${cls} (${ont.schema_counts[cls]})`;
+    chip.onclick = () => {
+      state.ontologyTypeFilter = cls;
+      loadMemory();
+    };
+    filterWrap.appendChild(chip);
+  });
+
+  // Render SVG Ontology Graph
+  const svg = $("ontology-graph");
+  svg.innerHTML = `
+    <defs>
+      <marker id="ont-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+      </marker>
+    </defs>
+  `;
+  const entities = ont.entities || [];
+  const triples = ont.triples || [];
+  const colMap = {
+    Speaker: 70, Member: 120, Task: 310, Blocker: 510, Decision: 510, Artifact: 670, Deadline: 670, Risk: 670,
+  };
+  const colors = {
+    Member: "#0ea5e9", Speaker: "#06b6d4", Task: "#3b82f6", Blocker: "#ef4444",
+    Decision: "#a78bfa", Artifact: "#10b981", Deadline: "#f59e0b", Risk: "#f97316",
+  };
+  const byCol = {};
+  entities.forEach((e) => {
+    const cx = colMap[e.entity_type] || 310;
+    (byCol[cx] = byCol[cx] || []).push(e);
+  });
+  const pos = {};
+  Object.entries(byCol).forEach(([cx, list]) => {
+    const step = Math.min(54, 340 / Math.max(1, list.length));
+    list.forEach((e, idx) => {
+      pos[e.id] = { x: Number(cx), y: 36 + idx * step };
+    });
+  });
+
+  triples.forEach((t) => {
+    const a = pos[t.subject_id];
+    const b = pos[t.object_id];
+    if (!a || !b) return;
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", a.x);
+    line.setAttribute("y1", a.y);
+    line.setAttribute("x2", b.x);
+    line.setAttribute("y2", b.y);
+    const stroke = t.predicate === "CONTRADICTS" ? "#ef4444" : t.predicate === "SUPERSEDES" ? "#a78bfa" : t.predicate === "BLOCKED_BY" ? "#f87171" : "#334155";
+    line.setAttribute("stroke", stroke);
+    line.setAttribute("stroke-width", (t.predicate === "CONTRADICTS" || t.predicate === "SUPERSEDES") ? "2" : "1.3");
+    if (t.predicate === "SUPERSEDES" || t.predicate === "CONTRADICTS") line.setAttribute("stroke-dasharray", "4 3");
+    line.setAttribute("marker-end", "url(#ont-arrow)");
+    svg.appendChild(line);
+  });
+
+  entities.forEach((e) => {
+    const p = pos[e.id];
+    if (!p) return;
+    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    const w = 132;
+    const h = 28;
+    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    rect.setAttribute("x", p.x - w / 2);
+    rect.setAttribute("y", p.y - h / 2);
+    rect.setAttribute("width", w);
+    rect.setAttribute("height", h);
+    rect.setAttribute("rx", 7);
+    rect.setAttribute("fill", "#0e1522");
+    rect.setAttribute("stroke", colors[e.entity_type] || "#475569");
+    rect.setAttribute("stroke-width", e.status === "superseded" ? "1" : "1.7");
+    if (e.status === "superseded") rect.setAttribute("opacity", "0.5");
+    g.appendChild(rect);
+
+    const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    text.setAttribute("x", p.x);
+    text.setAttribute("y", p.y + 4);
+    text.setAttribute("text-anchor", "middle");
+    text.setAttribute("fill", "#e6edf6");
+    text.setAttribute("font-size", "10");
+    text.textContent = e.label.length > 20 ? e.label.slice(0, 19) + "…" : e.label;
+    g.appendChild(text);
+    svg.appendChild(g);
+  });
+
+  // Render Triples table
+  const tWrap = $("ontology-triples");
+  tWrap.innerHTML = "";
+  triples.forEach((t) => {
+    const row = document.createElement("div");
+    row.className = "triple-row";
+    const predCls = t.predicate === "CONTRADICTS" ? "pred-contradicts" : t.predicate === "SUPERSEDES" ? "pred-supersedes" : "";
+    row.innerHTML = `
+      <span><strong>${escapeHtml(t.subject_label)}</strong> <span class="muted">(${t.subject_type})</span></span>
+      <span class="triple-pred ${predCls}">${t.predicate}</span>
+      <span><strong>${escapeHtml(t.object_label)}</strong> <span class="muted">(${t.object_type})</span></span>
+    `;
+    tWrap.appendChild(row);
   });
 }
 

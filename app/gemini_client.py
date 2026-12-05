@@ -61,6 +61,25 @@ class GeminiService:
         """Return client configured for Gemini 4 Live WebSocket sessions."""
         return self.get_v1_client()
 
+    def embed_text(self, text: str) -> list[float]:
+        """Generate a semantic embedding vector via gemini-embedding-001."""
+        if not self.is_configured or not text.strip():
+            return []
+        try:
+            client = self.get_v1_client()
+            resp = client.models.embed_content(
+                model=self._settings.embedding_model,
+                contents=text.strip()[:4000],
+            )
+            embs = getattr(resp, "embeddings", None)
+            if embs and len(embs) > 0:
+                vals = getattr(embs[0], "values", None)
+                if vals:
+                    return [float(v) for v in vals]
+        except Exception as exc:
+            logger.warning("Embedding call failed (using lexical fallback): %s", exc)
+        return []
+
     def call_argon_text(
         self,
         prompt: str,

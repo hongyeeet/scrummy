@@ -59,13 +59,29 @@ class MeetingPipeline:
         self._speakers = SpeakerMemoryTracker(store, tools)
 
     def start_meeting(self, title: str = "Live Sprint Standup") -> dict[str, Any]:
+        from app.models import SpeakerProfile
+
         ctx = self._memory.get_context()
         project = ctx.get("project")
         sprint = ctx.get("current_sprint")
+
+        # Cross-meeting episodic memory: pre-hydrate speakers learned in prior meetings
+        prior_speakers: dict[str, SpeakerProfile] = {}
+        for sp in ctx.get("speaker_profiles", []):
+            name = sp.get("speaker_name")
+            if name:
+                prior_speakers[name] = SpeakerProfile(
+                    speaker_name=name,
+                    member_id=sp.get("member_id"),
+                    intro_quote=sp.get("intro_quote", ""),
+                    owned_task_ids=sp.get("owned_task_ids", []),
+                )
+
         meeting = Meeting(
             project_id=project["id"] if project else "proj_default",
             sprint_id=sprint["id"] if sprint else "spr_1",
             title=title,
+            speaker_profiles=prior_speakers,
         )
         self._store.put("meetings", meeting.id, meeting.model_dump())
         self._memory.log_activity(

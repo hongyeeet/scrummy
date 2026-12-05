@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     argon_model: str = "gemini-4-argon"
     decision_model: str = "gemini-decision-1"
     live_model: str = "gemini-4-live"
+    embedding_model: str = "gemini-embedding-001"
     tts_model: str = "gemini-3.8-flash-tts"
     store_backend: str = "memory"
     snapshot_path: str = "data/snapshot.json"

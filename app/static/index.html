@@ -144,16 +144,69 @@
   </main>
 
   <main id="view-memory" class="memory-view hidden">
-    <section class="pane">
-      <div class="pane-header">
-        <div>
-          <h2>Shared Project Memory (Event-Sourced)</h2>
-          <span class="muted" id="memory-digest">Loading digest...</span>
+    <div class="memory-grid">
+      <!-- LEFT: Semantic Recall + Event-Sourced Timeline + Human Governance -->
+      <section class="pane">
+        <div class="pane-header">
+          <div>
+            <h2>Semantic Memory &amp; Provenance Timeline</h2>
+            <span class="muted" id="memory-digest">Loading digest...</span>
+          </div>
+          <div class="btn-row">
+            <button id="btn-force-digest" class="btn btn-accent">Regenerate Digest</button>
+            <button id="btn-refresh-memory" class="btn btn-ghost">Refresh</button>
+          </div>
         </div>
-        <button id="btn-refresh-memory" class="btn btn-ghost">Refresh</button>
-      </div>
-      <div id="memory-timeline" class="memory-timeline"></div>
-    </section>
+
+        <div class="mem-toolbar">
+          <div class="single-input">
+            <input id="recall-input" type="text" placeholder='Semantic Recall (gemini-embedding-001): e.g. "Cloud Run storage decision"' />
+            <button id="btn-recall" class="btn btn-primary">Recall</button>
+            <button id="btn-clear-recall" class="btn btn-ghost">Clear</button>
+          </div>
+          <div id="recall-results" class="recall-results hidden"></div>
+
+          <div class="single-input" style="margin-top:6px;">
+            <select id="new-mem-type" class="select-sm">
+              <option value="decision">Decision</option>
+              <option value="fact">Fact</option>
+              <option value="rule">Rule</option>
+            </select>
+            <input id="new-mem-text" type="text" placeholder='Add memory (auto-checks contradictions &amp; extracts ontology)...' />
+            <button id="btn-add-memory" class="btn btn-primary">Write</button>
+          </div>
+
+          <div class="chip-row" id="mem-status-filters" style="margin-top:6px;">
+            <button class="chip active" data-status="all">All</button>
+            <button class="chip" data-status="active">Active</button>
+            <button class="chip" data-status="superseded">Superseded</button>
+            <button class="chip" data-status="disputed">Disputed</button>
+            <button class="chip" data-status="stale">Stale</button>
+          </div>
+        </div>
+
+        <div id="diff-drawer" class="agent-reply hidden"></div>
+        <div id="memory-timeline" class="memory-timeline"></div>
+      </section>
+
+      <!-- RIGHT: Typed Ontology Memory Graph & Triples Reviewer -->
+      <section class="pane">
+        <div class="pane-header">
+          <div>
+            <h2>Ontology Memory Graph</h2>
+            <span class="muted" id="ontology-stats">Loading ontology...</span>
+          </div>
+          <div class="chip-row" id="ontology-type-filters"></div>
+        </div>
+        <div class="graph-wrap">
+          <svg id="ontology-graph" viewBox="0 0 760 400"></svg>
+        </div>
+        <div class="ontology-triples-wrap">
+          <h3 style="margin:0 0 6px;font-size:11px;text-transform:uppercase;color:var(--muted);">Ontology Triples (Subject —[PREDICATE]→ Object)</h3>
+          <div id="ontology-triples" class="triples-list"></div>
+        </div>
+      </section>
+    </div>
   </main>
 
   <script src="/static/meeting.js"></script>

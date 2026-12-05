@@ -49,6 +49,9 @@ class Store(ABC):
     def update_memory_status(self, entry_id: str, status: str) -> None: ...
 
     @abstractmethod
+    def update_memory_fields(self, entry_id: str, updates: dict[str, Any]) -> dict[str, Any] | None: ...
+
+    @abstractmethod
     def append_activity(self, event: dict[str, Any]) -> dict[str, Any]: ...
 
     @abstractmethod
@@ -148,6 +151,17 @@ class MemorySnapshotStore(Store):
                     item["status"] = status
                     self._save_snapshot()
                     return
+
+    def update_memory_fields(self, entry_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        with self._lock:
+            for item in self._memory:
+                if item.get("id") == entry_id:
+                    for k, v in updates.items():
+                        if k in ("status", "last_confirmed", "embedding"):
+                            item[k] = v
+                    self._save_snapshot()
+                    return json.loads(json.dumps(item))
+            return None
 
     def append_activity(self, event: dict[str, Any]) -> dict[str, Any]:
         with self._lock:

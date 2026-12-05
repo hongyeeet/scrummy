@@ -101,6 +101,28 @@ def _live_tool_declarations() -> list[types.Tool]:
                 required=["member_name"],
             ),
         ),
+        types.FunctionDeclaration(
+            name="recall_memory",
+            description="Semantic search across project memory (decisions, facts, blockers, prior meetings) by topic.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "query": types.Schema(type=types.Type.STRING, description="Topic or question to recall from memory")
+                },
+                required=["query"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="query_ontology",
+            description="Inspect typed ontology graph relations (OWNS, DEPENDS_ON, BLOCKED_BY, DECIDED_BY, SUPERSEDES, CONTRADICTS) around any entity.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "entity_name": types.Schema(type=types.Type.STRING, description="Entity name (member, task, artifact, decision)")
+                },
+                required=["entity_name"],
+            ),
+        ),
     ]
     return [types.Tool(function_declarations=decls)]
 
@@ -118,6 +140,10 @@ def _dispatch_tool(tools: ProjectTools, name: str, args: dict[str, Any]) -> dict
         return tools.get_deadlines()
     if name == "get_member_tasks":
         return tools.get_member_tasks(args.get("member_name", ""))
+    if name == "recall_memory":
+        return tools.recall_memory(args.get("query", ""))
+    if name == "query_ontology":
+        return tools.query_ontology(args.get("entity_name", ""))
     return {"error": f"Unknown tool: {name}"}
 
 
