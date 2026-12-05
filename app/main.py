@@ -7,13 +7,42 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from app.feature1 import (
+    ProfileUpdateRequest,
+    active_engine_name,
+    analyze_teammate_profile,
+    compute_todo_fit_matrix,
+    extract_text_from_upload,
+    recalculate_workloads_and_fairness,
+    solve_even_todo_assignment,
+)
+
 BASE_DIR = Path(__file__).resolve().parent
+ROOT_DIR = BASE_DIR.parent
 STATIC_DIR = BASE_DIR / "static"
+
+
+def _load_dotenv() -> None:
+    env_path = ROOT_DIR / ".env"
+    if not env_path.exists():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = val
+
+
+_load_dotenv()
 
 app = FastAPI(title="ScrumMaster Agent", version="0.1.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -45,17 +74,49 @@ def _initial_state() -> dict[str, Any]:
         },
         "seq": 1042,
         "people": [
-            {"name": "Joely", "initials": "JL", "skills": ["Frontend", "Decision 1", "Checker"], "capacity": 72, "color": "#3B82F6"},
-            {"name": "Hongyi", "initials": "HY", "skills": ["Live API", "MCP", "Memory"], "capacity": 84, "color": "#8B5CF6"},
+            {
+                "name": "Joely",
+                "initials": "JL",
+                "role": "",
+                "bio": "",
+                "resumeFilename": None,
+                "resumeText": "",
+                "resumeChars": 0,
+                "skills": [],
+                "focusAreas": [],
+                "aiSummary": "",
+                "strengths": [],
+                "analyzed": False,
+                "maxPoints": 26,
+                "lockedPoints": 0,
+                "todoPoints": 0,
+                "assignedPoints": 0,
+                "capacity": 0,
+                "color": "#3B82F6",
+            },
+            {
+                "name": "Hongyi",
+                "initials": "HY",
+                "role": "",
+                "bio": "",
+                "resumeFilename": None,
+                "resumeText": "",
+                "resumeChars": 0,
+                "skills": [],
+                "focusAreas": [],
+                "aiSummary": "",
+                "strengths": [],
+                "analyzed": False,
+                "maxPoints": 28,
+                "lockedPoints": 0,
+                "todoPoints": 0,
+                "assignedPoints": 0,
+                "capacity": 0,
+                "color": "#8B5CF6",
+            },
         ],
-        "fitMatrix": {
-            "tasks": ["F1.1 Scoring", "F2.1 Live Audio", "F3.1 MCP", "F4.2 Memory", "F5.1 Checker"],
-            "scores": [
-                [0.95, 0.48, 0.52, 0.58, 0.93],
-                [0.54, 0.96, 0.94, 0.92, 0.50],
-            ],
-            "bestIndices": [0, 1, 1, 1, 0],
-        },
+        "lastAssignmentPlan": None,
+        "fitMatrix": {},
         "tasks": [
             {
                 "id": "F1.2",
@@ -240,10 +301,7 @@ def _initial_state() -> dict[str, Any]:
                 "notes": "Pydantic event-sourced MemoryEntry schema with sequence numbers, provenance tags, and actor tracking.",
             },
         ],
-        "overrides": [
-            {"initials": "JL", "title": "Assigned F5 Checker (extra) to Joely", "reason": "Keeps F1 + F5 Gemini Decision 1 work together", "time": "09:30"},
-            {"initials": "HY", "title": "Grouped F2, F3 & F4 under Hongyi", "reason": "Shared Memory, MCP, and Live Meeting share the same backend store", "time": "09:10"},
-        ],
+        "overrides": [],
         "meeting": {
             "micOn": True,
             "interjecting": False,
@@ -351,6 +409,19 @@ def _initial_state() -> dict[str, Any]:
 STATE: dict[str, Any] = _initial_state()
 
 
+def _sync_team_metrics(reanalyze_profiles: bool = False) -> None:
+    if reanalyze_profiles:
+        for person in STATE["people"]:
+            analyze_teammate_profile(person)
+    STATE["sprint"]["fairness"] = recalculate_workloads_and_fairness(
+        STATE["people"], STATE["tasks"]
+    )
+    STATE["fitMatrix"] = compute_todo_fit_matrix(STATE["people"], STATE["tasks"])
+
+
+_sync_team_metrics(reanalyze_profiles=True)
+
+
 def _append_memory(entry_type: str, actor: str, text: str) -> dict[str, Any]:
     STATE["seq"] += 1
     entry = {
@@ -393,7 +464,9 @@ class TaskUpdate(BaseModel):
 
 class OverrideCreate(BaseModel):
     initials: str = Field(min_length=1, max_length=4)
-    title: str = Field(min_length=1, max_length=160)
+    title: str = Field(default="", max_length=160)
+    taskId: str | None = None
+    newAssignee: str | None = None
     reason: str = Field(min_length=1, max_length=240)
 
 
@@ -448,6 +521,7 @@ def create_task(payload: TaskCreate) -> dict[str, Any]:
             dep_task["blocks"].append(task_id)
 
     STATE["tasks"].insert(0, task)
+    _sync_team_metrics()
     _append_memory("progress", "human", f"Created {task_id} · {task['title']} ({assignee})")
     return {"task": task, "state": STATE}
 
@@ -481,26 +555,116 @@ def update_task(task_id: str, payload: TaskUpdate) -> dict[str, Any]:
 
     if changes:
         task["actor"] = "human"
+        _sync_team_metrics()
         entry_type = "blocker" if (payload.blocked is True) else "progress"
         _append_memory(entry_type, "human", f"{task_id} ({task['title']}): {', '.join(changes)}")
 
     return {"task": task, "state": STATE}
 
 
+@app.put("/api/team/members/{initials}/profile")
+def update_member_profile(initials: str, payload: ProfileUpdateRequest) -> dict[str, Any]:
+    person = next((p for p in STATE["people"] if p["initials"].upper() == initials.upper()), None)
+    if not person:
+        raise HTTPException(status_code=404, detail="Teammate not found")
+    person["bio"] = payload.bio.strip()
+    if payload.maxPoints is not None:
+        person["maxPoints"] = payload.maxPoints
+    analyze_teammate_profile(person)
+    _sync_team_metrics()
+    _append_memory(
+        "decision",
+        "human",
+        f"Updated {person['name']}'s profile; Decision 1 extracted {', '.join(person['skills'][:3])}",
+    )
+    return {"member": person, "state": STATE}
+
+
+@app.post("/api/team/members/{initials}/upload")
+async def upload_member_resume(initials: str, file: UploadFile = File(...)) -> dict[str, Any]:
+    person = next((p for p in STATE["people"] if p["initials"].upper() == initials.upper()), None)
+    if not person:
+        raise HTTPException(status_code=404, detail="Teammate not found")
+    filename = file.filename or "profile.txt"
+    raw = await file.read()
+    if len(raw) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 5 MB)")
+    try:
+        extracted_text = extract_text_from_upload(filename, raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    person["resumeFilename"] = filename
+    person["resumeText"] = extracted_text
+    person["resumeChars"] = len(extracted_text)
+    analyze_teammate_profile(person)
+    _sync_team_metrics()
+    _append_memory(
+        "decision",
+        "human",
+        f"Parsed {filename} ({len(extracted_text)} chars) for {person['name']}; identified {', '.join(person['skills'][:3])}",
+    )
+    return {"member": person, "state": STATE}
+
+
+@app.delete("/api/team/members/{initials}/upload")
+def clear_member_resume(initials: str) -> dict[str, Any]:
+    person = next((p for p in STATE["people"] if p["initials"].upper() == initials.upper()), None)
+    if not person:
+        raise HTTPException(status_code=404, detail="Teammate not found")
+    person["resumeFilename"] = None
+    person["resumeText"] = ""
+    person["resumeChars"] = 0
+    analyze_teammate_profile(person)
+    _sync_team_metrics()
+    return {"member": person, "state": STATE}
+
+
+@app.post("/api/team/analyze")
+def reanalyze_all_profiles() -> dict[str, Any]:
+    _sync_team_metrics(reanalyze_profiles=True)
+    _append_memory(
+        "decision",
+        "human",
+        f"Re-analyzed Joely & Hongyi's backgrounds and re-scored {len(STATE['fitMatrix']['taskIds'])} To do tasks ({active_engine_name()})",
+    )
+    return {"state": STATE}
+
+
 @app.post("/api/team/auto-assign")
 def auto_assign() -> dict[str, Any]:
-    if not STATE["sprint"]["assigned"]:
-        STATE["sprint"]["assigned"] = True
-        STATE["sprint"]["fairness"] = 0.95
-        _append_memory("decision", "human", "Auto-assigned F1–F5 between Joely & Hongyi via Decision 1; fairness 0.92 -> 0.95")
-    return {"state": STATE}
+    plan = solve_even_todo_assignment(STATE["people"], STATE["tasks"])
+    STATE["sprint"]["assigned"] = True
+    STATE["lastAssignmentPlan"] = plan
+    _sync_team_metrics()
+    _append_memory(
+        "decision",
+        "human",
+        f"Distributed {len(plan['assignments'])} To do tasks evenly between Joely & Hongyi ({plan['engine']}); avg fit {plan['avgFit']:.2f}, fairness {plan['fairnessBefore']:.2f} -> {plan['fairnessAfter']:.2f}",
+    )
+    return {"plan": plan, "state": STATE}
 
 
 @app.post("/api/team/override")
 def add_override(payload: OverrideCreate) -> dict[str, Any]:
+    title = payload.title.strip()
+    if payload.taskId and payload.newAssignee:
+        task = next((t for t in STATE["tasks"] if t["id"] == payload.taskId), None)
+        if task:
+            old_p = next((p["name"] for p in STATE["people"] if p["initials"] == task["assignee"]), task["assignee"])
+            new_p = next((p["name"] for p in STATE["people"] if p["initials"] == payload.newAssignee), payload.newAssignee)
+            task["assignee"] = payload.newAssignee
+            task["actor"] = "human"
+            if not title:
+                title = f"Reassigned {task['id']} from {old_p} to {new_p}"
+            _sync_team_metrics()
+
+    if not title:
+        title = "Manual assignment override"
+
     item = {
         "initials": payload.initials.upper(),
-        "title": payload.title.strip(),
+        "title": title,
         "reason": payload.reason.strip(),
         "time": _now_hhmm(),
     }
