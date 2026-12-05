@@ -166,7 +166,7 @@
             return `<p><b>${esc(u.speaker)} <span class="sb-tag">${esc(u.speaker_source || 'voice')}</span> <span class="mo mu" style="font-weight:400">${ts}</span></b>${esc(u.text)}</p>`;
           })
           .join('')
-      : `<div class="sb-empty-tr">Start a session and speak naturally. Say <b>"This is Ben speaking..."</b> so the agent remembers your voice and tags your turns live.</div>`;
+      : `<div class="sb-empty-tr">Start a session and speak naturally. Say <b>"This is Hongyi speaking..."</b> so the agent remembers your voice and tags your turns live.</div>`;
 
     syncAgendaCoverage();
     const totalAgenda = S.agendaItems.length;

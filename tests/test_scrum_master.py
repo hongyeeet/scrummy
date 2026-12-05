@@ -85,19 +85,18 @@ def test_speaker_memory_and_meeting_pipeline():
         mtg_id = started["meeting"]["id"]
 
         transcript = "\n".join([
-            "This is Ben speaking. I am working on the Gemini 4 Live voice session.",
-            "I am blocked on the Cloud Run deploy task because MCP auth is not tested yet.",
-            "This is Sarah speaking. Decision: we decided to use Gemini Decision 1 for all flag thresholds.",
-            "The multi-agent rule checker depends on the Decision 1 team matching module.",
-            "This is Alex speaking. Hard deadline is 3:30 pm today for the Cloud Run deploy.",
+            "This is Hongyi speaking. I am working on the Gemini Live audio WebSocket relay.",
+            "I am blocked on F0.3 Cloud Run deploy because MCP auth is not tested yet.",
+            "This is Joely speaking. Decision: we decided to use Gemini Decision 1 for all flag thresholds.",
+            "The rule-pack checker F5.1 depends on shared memory store F4.2.",
+            "Hard deadline is 3:30 pm today for the Cloud Run deploy.",
         ])
         res = pipeline.ingest_transcript_bulk(mtg_id, transcript)
         utts = res["utterances"]
-        assert utts[0]["speaker"] == "Ben"
-        assert utts[1]["speaker"] == "Ben"  # remembered from Speaker Memory!
-        assert utts[2]["speaker"] == "Sarah"
-        assert utts[3]["speaker"] == "Sarah"  # remembered!
-        assert utts[4]["speaker"] == "Alex"
+        assert utts[0]["speaker"] == "Hongyi"
+        assert utts[1]["speaker"] == "Hongyi"  # remembered from Speaker Memory!
+        assert utts[2]["speaker"] == "Joely"
+        assert utts[3]["speaker"] == "Joely"  # remembered!
 
         flag_types = {f["type"] for f in res["flags_created"]}
         assert {"blocker", "decision", "dependency", "deadline"}.issubset(flag_types)
@@ -109,7 +108,7 @@ def test_speaker_memory_and_meeting_pipeline():
         assert len(graph["edges"]) > 0
 
         # Backlog dependency trace identifies upstream owners
-        trace = tools.get_task_dependencies("task_deploy_demo")
+        trace = tools.get_task_dependencies("F0.3")
         assert len(trace["upstream_dependencies"]) >= 2
 
         # End meeting writes summary to memory
@@ -162,10 +161,10 @@ def test_http_endpoints():
             u = (
                 await client.post(
                     f"/api/meetings/{mtg_id}/utterance",
-                    json={"text": "This is Ben speaking, I am blocked on Cloud Run deploy."},
+                    json={"text": "This is Hongyi speaking, I am blocked on Cloud Run deploy."},
                 )
             ).json()
-            assert u["utterance"]["speaker"] == "Ben"
+            assert u["utterance"]["speaker"] == "Hongyi"
             assert len(u["new_flags"]) >= 1
 
             # Verify semantic recall & ontology HTTP endpoints
@@ -210,9 +209,9 @@ def test_semantic_recall_ontology_and_auto_supersede():
         preds = {t["predicate"] for t in ont["triples"]}
         assert {"OWNS", "DEPENDS_ON", "BLOCKED_BY", "DECIDED_BY", "SUPERSEDES"}.issubset(preds)
 
-        ben_graph = tools.query_ontology("Ben")
-        assert len(ben_graph["matches"]) >= 1
-        assert len(ben_graph["triples"]) >= 1
+        member_graph = tools.query_ontology("Hongyi")
+        assert len(member_graph["matches"]) >= 1
+        assert len(member_graph["triples"]) >= 1
 
         # Human dispute + re-confirm governance
         disputed = memory.dispute_entry(d2.id, "Needs load test", by="Alex")
