@@ -14,7 +14,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
+from app.mcp_server import build_mcp_http_app, mcp_server
 from app.memory import SharedMemory
+from app.routers.mcp_routes import router as mcp_router
 from app.routers.meeting_routes import router as meeting_router
 from app.routers.memory_routes import router as memory_router
 from app.seed import seed_if_empty, sync_board_to_store
@@ -27,12 +29,31 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     sync_board_to_store(get_store(), STATE)
-    yield
+    async with mcp_server.session_manager.run():
+        yield
 
 
-app = FastAPI(title="Scrummy", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Scrummy", version="0.3.0", lifespan=lifespan)
+
+
+class NormalizeMCPPathMiddleware:
+    """Pure ASGI middleware (no BaseHTTPMiddleware buffering) to prevent 307 redirects on POST /mcp."""
+
+    def __init__(self, asgi_app):
+        self.asgi_app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and scope.get("path") == "/mcp":
+            scope = dict(scope)
+            scope["path"] = "/mcp/"
+        await self.asgi_app(scope, receive, send)
+
+
+app.add_middleware(NormalizeMCPPathMiddleware)
 app.include_router(memory_router)
 app.include_router(meeting_router)
+app.include_router(mcp_router)
+app.mount("/mcp", build_mcp_http_app())
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 

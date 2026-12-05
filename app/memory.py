@@ -79,6 +79,7 @@ class SharedMemory:
         base_version: int | None = None,
         auto_merge_on_conflict: bool = True,
         check_contradictions: bool = True,
+        allow_auto_supersede: bool = True,
     ) -> MemoryEntry:
         """Append a MemoryEntry with embedding, contradiction check, ontology triples, and OCC."""
         gemini = get_gemini_service()
@@ -91,9 +92,9 @@ class SharedMemory:
         # Auto-detect contradiction / update on decisions & facts
         if check_contradictions and not auto_superseded_id and entry_type in ("decision", "fact"):
             match_entry, action, p_val = self._detect_contradiction(entry_type, text, embedding)
-            if match_entry and action == "supersede":
+            if match_entry and action == "supersede" and allow_auto_supersede:
                 auto_superseded_id = match_entry.id
-            elif match_entry and action == "dispute":
+            elif match_entry and (action == "dispute" or (action == "supersede" and not allow_auto_supersede)):
                 disputed_target = match_entry
                 conflict_p = p_val
 

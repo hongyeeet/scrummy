@@ -71,6 +71,8 @@ class Task(BaseModel):
     title: str
     description: str = ""
     owner_id: str | None = None
+    claimed_by_agent: str | None = None
+    claimed_by_owner: str | None = None
     status: Literal["todo", "in_progress", "blocked", "review", "done"] = "todo"
     estimate_min: int = 30
     actual_min: int = 0
@@ -321,3 +323,37 @@ class KnowledgeGraph(BaseModel):
     edges: list[GraphEdge] = Field(default_factory=list)
     critical_path_ids: list[str] = Field(default_factory=list)
     slack_min: int | None = None
+
+
+class MCPAuditEntry(BaseModel):
+    """Immutable audit record of every external AI agent write or blocked attempt."""
+
+    id: str = Field(default_factory=lambda: new_id("aud"))
+    timestamp: str = Field(default_factory=utc_now_iso)
+    owner_name: str  # Whose AI (human developer / owner)
+    member_id: str | None = None
+    agent_name: str  # Which AI harness / model (e.g. claude-code, cursor, antigravity)
+    tool_name: str
+    target_type: str = "project"
+    target_id: str = ""
+    outcome: Literal["applied", "rejected", "dry_run"] = "applied"
+    reason: str = ""
+    rejection_reason: str = ""
+    before_state: dict[str, Any] = Field(default_factory=dict)
+    after_state: dict[str, Any] = Field(default_factory=dict)
+    memory_entry_id: str | None = None
+
+
+class ConnectedAgent(BaseModel):
+    """Tracks external AI agents that have pinged or interacted with /mcp."""
+
+    id: str  # Normalized "<owner_name>::<agent_name>"
+    owner_name: str
+    member_id: str | None = None
+    agent_name: str
+    first_seen: str = Field(default_factory=utc_now_iso)
+    last_seen: str = Field(default_factory=utc_now_iso)
+    last_tool: str = "ping"
+    total_calls: int = 0
+    applied_writes: int = 0
+    blocked_writes: int = 0

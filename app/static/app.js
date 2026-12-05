@@ -649,6 +649,8 @@
             url: `${origin}/mcp`,
             headers: {
               Authorization: 'Bearer YOUR_MCP_TOKEN',
+              'X-Agent-Owner': 'YOUR_NAME',
+              'X-Agent-Name': 'YOUR_AI_AGENT',
             },
           },
         },
@@ -657,9 +659,25 @@
       2
     );
 
-    const agentsHtml = DATA.agents
-      .map(
-        (a) => `
+    const liveAgents = UI.mcpAgents || [];
+    const agentsHtml = liveAgents.length
+      ? liveAgents
+          .map(
+            (a) => `
+        <div class="li">
+          <span class="dot" style="--c:var(--ok)"></span>
+          <div class="grow">
+            <b class="mo" style="font-size:14px">${esc(a.agent_name)}</b>
+            <span class="mu"> · owner: <b>${esc(a.owner_name)}</b> · last: <span class="mo">${esc(a.last_tool)}</span></span>
+          </div>
+          <span class="mo" style="color:var(--ok)">✓ ${a.applied_writes}</span>
+          <span class="mo" style="color:var(--crit)">✕ ${a.blocked_writes}</span>
+        </div>`
+          )
+          .join('')
+      : DATA.agents
+          .map(
+            (a) => `
         <div class="li">
           <span class="dot" style="--c:var(--${a.status})"></span>
           <div class="grow">
@@ -669,51 +687,122 @@
           <span class="mo">${esc(a.task)}</span>
           <span class="mu" style="font-size:13px;white-space:nowrap">♥ ${esc(a.heartbeat)}</span>
         </div>`
-      )
-      .join('');
+          )
+          .join('');
 
-    const callsHtml = DATA.toolCalls
-      .map(
-        (c) => `
-        <div class="li">
-          <span class="mo mu">${esc(c.time)}</span>
-          <span class="mo" style="color:var(--mc);font-weight:500">${esc(c.tool)}</span>
-          <span class="grow mu" style="font-size:13px">${esc(c.detail)}</span>
-          <span class="mo">${esc(c.agent)}</span>
-        </div>`
-      )
-      .join('');
+    const queue = UI.reviewQueue || [];
+    const queueHtml = queue.length
+      ? queue
+          .map((t) => {
+            const verdict = (t.verification && t.verification.verdict) || 'UNVERIFIED';
+            const evList = (t.evidence || [])
+              .map((e) => `<div class="mo mu" style="font-size:12px">[${esc(e.type)}] ${esc(e.value)}</div>`)
+              .join('');
+            return `
+        <div class="li" style="flex-direction:column;align-items:stretch;gap:6px">
+          <div style="display:flex;align-items:center;gap:8px">
+            <b class="grow">${esc(t.title)}</b>
+            <span class="chip">${esc(verdict)}</span>
+          </div>
+          <div class="mu" style="font-size:12px">
+            Owner: ${esc(t.owner_name || 'Unassigned')}${
+              t.claimed_by_agent
+                ? ` · Submitted by AI: <b class="mo">${esc(t.claimed_by_agent)}</b> (${esc(t.claimed_by_owner || '?')})`
+                : ''
+            }
+          </div>
+          ${evList || '<div class="mu" style="font-size:12px">No evidence attached</div>'}
+          <div style="display:flex;gap:8px;margin-top:4px">
+            <button class="btn sm" data-act="approveMcpTask" data-tid="${esc(t.id)}">Approve &amp; Mark Done</button>
+            <button class="btn gh sm" data-act="rejectMcpTask" data-tid="${esc(t.id)}">Request Changes</button>
+          </div>
+        </div>`;
+          })
+          .join('')
+      : '<div class="mu" style="font-size:13px;padding:6px 0">No tasks currently awaiting human approval.</div>';
+
+    const audit = UI.mcpAudit || [];
+    const auditHtml = audit.length
+      ? audit
+          .map((e) => {
+            const color = e.outcome === 'applied' ? 'var(--ok)' : e.outcome === 'rejected' ? 'var(--crit)' : 'var(--warn)';
+            const label = e.outcome === 'applied' ? 'APPLIED' : e.outcome === 'rejected' ? 'BLOCKED' : 'DRY RUN';
+            return `
+        <div class="li" style="flex-direction:column;align-items:stretch;gap:4px;border-left:3px solid ${color};padding-left:10px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="mo" style="color:${color};font-weight:600">${label}</span>
+            <b class="mo">${esc(e.agent_name)}</b>
+            <span class="mu">(owner: <b>${esc(e.owner_name)}</b>)</span>
+            <span class="mo" style="color:var(--mc)">${esc(e.tool_name)}</span>
+            <span class="mo mu grow">${esc(e.target_type)}:${esc(e.target_id)}</span>
+            <span class="mo mu" style="font-size:11px">${esc((e.timestamp || '').slice(11, 19))}</span>
+          </div>
+          ${e.reason ? `<div style="font-size:12px">${esc(e.reason)}</div>` : ''}
+          ${e.rejection_reason ? `<div style="font-size:12px;color:var(--crit)">Guardrail: ${esc(e.rejection_reason)}</div>` : ''}
+          <div class="mo mu" style="font-size:11px;word-break:break-all">
+            Before: ${esc(JSON.stringify(e.before_state || {}))} &rarr; After: ${esc(JSON.stringify(e.after_state || {}))}
+          </div>
+        </div>`;
+          })
+          .join('')
+      : '<div class="mu" style="font-size:13px;padding:6px 0">No AI audit events recorded yet. Connect an external AI agent to /mcp to see live activity.</div>';
 
     return `
       <div class="ttl">
         <h2>Agents &amp; MCP</h2>
-        <span class="chip">
-          <span class="dot" style="--c:${UI.healthOk ? 'var(--ok)' : 'var(--crit)'}"></span>
-          /healthz <b>${UI.healthOk ? `200 · ${UI.healthMs ?? 12} ms` : 'offline'}</b>
-        </span>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="btn gh sm" data-act="refreshMcp">Refresh Live Audit</button>
+          <span class="chip">
+            <span class="dot" style="--c:${UI.healthOk ? 'var(--ok)' : 'var(--crit)'}"></span>
+            /healthz <b>${UI.healthOk ? `200 · ${UI.healthMs ?? 12} ms` : 'offline'}</b>
+          </span>
+        </div>
       </div>
       <div class="g2">
         <div class="stackv">
           <div class="pn">
-            <div class="h">Connected agents <small>${DATA.agents.length}</small></div>
+            <div class="h">Connected AI agents <small>${liveAgents.length || DATA.agents.length}</small></div>
             <div class="list">${agentsHtml}</div>
           </div>
           <div class="pn">
-            <div class="h">Recent /mcp tool calls <small>${actorBadge('mcp')}</small></div>
-            <div class="list">${callsHtml}</div>
+            <div class="h">Human approval queue (review &rarr; done) <small>${queue.length}</small></div>
+            <p class="mu" style="font-size:12px;margin:0 0 8px">
+              External AI agents can never mark tasks <b>done</b>. Inspect evidence and approve below.
+            </p>
+            <div class="list">${queueHtml}</div>
+          </div>
+          <div class="pn">
+            <div class="h">
+              Connect a coding agent (/mcp)
+              <button class="btn gh sm" data-act="copyMcp">Copy</button>
+            </div>
+            <pre id="mcp-json">${esc(snippet)}</pre>
+            <p class="mu" style="font-size:13px;margin:10px 0 0">
+              Paste into your coding agent's MCP config, then set <span class="mo">YOUR_MCP_TOKEN</span>, <span class="mo">YOUR_NAME</span>, and <span class="mo">YOUR_AI_AGENT</span>.
+            </p>
           </div>
         </div>
         <div class="pn">
-          <div class="h">
-            Connect a coding agent
-            <button class="btn gh sm" data-act="copyMcp">Copy</button>
-          </div>
-          <pre id="mcp-json">${esc(snippet)}</pre>
-          <p class="mu" style="font-size:13px;margin:10px 0 0">
-            Paste into your coding agent's MCP config, then replace <span class="mo">YOUR_MCP_TOKEN</span> with the Bearer token from your environment.
-          </p>
+          <div class="h">Immutable AI Audit Log (Whose AI · Which AI · What Changed) <small>${audit.length}</small></div>
+          <div class="list" style="max-height:680px;overflow-y:auto">${auditHtml}</div>
         </div>
       </div>`;
+  }
+
+  async function loadLiveMcp() {
+    try {
+      const [agentsRes, queueRes, auditRes] = await Promise.all([
+        fetch('/api/mcp/agents').then((r) => (r.ok ? r.json() : { agents: [] })),
+        fetch('/api/tasks/review-queue').then((r) => (r.ok ? r.json() : { tasks: [] })),
+        fetch('/api/mcp/audit?limit=100').then((r) => (r.ok ? r.json() : { entries: [] })),
+      ]);
+      UI.mcpAgents = agentsRes.agents || [];
+      UI.reviewQueue = queueRes.tasks || [];
+      UI.mcpAudit = auditRes.entries || [];
+      if (UI.page === 'agents') render();
+    } catch (_) {
+      /* ignore transient fetch errors */
+    }
   }
 
   /* ---------- 6. Checker & Approval Gate (F5) ---------- */
@@ -1365,6 +1454,7 @@
     if (btn.dataset.p) {
       UI.page = btn.dataset.p;
       render();
+      if (UI.page === 'agents') loadLiveMcp();
       return;
     }
     if (btn.dataset.open) {
@@ -1411,6 +1501,30 @@
         setTimeout(() => {
           btn.textContent = 'Copy';
         }, 1400);
+      }
+    } else if (act === 'refreshMcp') {
+      await loadLiveMcp();
+    } else if (act === 'approveMcpTask') {
+      const tid = btn.dataset.tid;
+      const reviewer = prompt('Your name (human reviewer):', 'Hongyi');
+      if (tid && reviewer) {
+        await fetch(`/api/tasks/${encodeURIComponent(tid)}/approve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ approved_by: reviewer, note: 'Approved via Scrummy UI' }),
+        });
+        await loadLiveMcp();
+      }
+    } else if (act === 'rejectMcpTask') {
+      const tid = btn.dataset.tid;
+      const feedback = prompt('What needs to be fixed before approval?');
+      if (tid && feedback) {
+        await fetch(`/api/tasks/${encodeURIComponent(tid)}/request-changes`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reviewed_by: 'human', feedback }),
+        });
+        await loadLiveMcp();
       }
     }
   });
