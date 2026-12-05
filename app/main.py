@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
-app = FastAPI(title="ScrumMaster Agent", version="0.1.0")
+app = FastAPI(title="Scrummy", version="0.1.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -514,7 +514,7 @@ def simulate_meeting_flag() -> dict[str, Any]:
     STATE["meeting"]["micOn"] = True
     STATE["meeting"]["interjecting"] = True
     interjection = {
-        "speaker": "Scrum agent",
+        "speaker": "Scrummy",
         "text": "HIGH: SCR-6 (F2 Live Meeting) blocks SCR-8 Cloud Run demo. Hongyi, should we stub the WebSocket relay first?",
         "highlight": "agent",
     }

@@ -645,7 +645,7 @@
     const snippet = JSON.stringify(
       {
         mcpServers: {
-          'scrummaster-agent': {
+          scrummy: {
             url: `${origin}/mcp`,
             headers: {
               Authorization: 'Bearer YOUR_MCP_TOKEN',
