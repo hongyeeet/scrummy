@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -12,10 +13,27 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from app.config import get_settings
+from app.memory import SharedMemory
+from app.routers.meeting_routes import router as meeting_router
+from app.routers.memory_routes import router as memory_router
+from app.seed import seed_if_empty
+from app.store import get_store
+
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
+settings = get_settings()
 
-app = FastAPI(title="ScrumMaster Agent", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    seed_if_empty(get_store())
+    yield
+
+
+app = FastAPI(title="ScrumMaster Agent", version="0.2.0", lifespan=lifespan)
+app.include_router(memory_router)
+app.include_router(meeting_router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -361,6 +379,25 @@ def _append_memory(entry_type: str, actor: str, text: str) -> dict[str, Any]:
         "time": _now_hhmm(),
     }
     STATE["memory"].insert(0, entry)
+    # Mirror board/team/checker events into F4+ Semantic & Ontology Shared Memory
+    try:
+        mem_type_map = {
+            "decision": "decision",
+            "blocker": "blocker",
+            "progress": "task_event",
+            "override": "decision",
+            "check": "approval",
+        }
+        SharedMemory(get_store()).append(
+            entry_type=mem_type_map.get(entry_type, "fact"),
+            text=text,
+            author_kind="human" if actor == "human" else "agent",
+            author_name=actor,
+            source="ui:board",
+            check_contradictions=False,
+        )
+    except Exception:
+        pass
     return entry
 
 
@@ -404,6 +441,26 @@ class ApprovalRequest(BaseModel):
 @app.get("/healthz")
 def healthz() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/api/meta")
+def meta() -> dict[str, Any]:
+    return {
+        "service": "scrummaster-agent",
+        "version": "0.2.0",
+        "store_backend": settings.store_backend,
+        "models": {
+            "argon": settings.argon_model,
+            "decision": settings.decision_model,
+            "live": settings.live_model,
+            "embedding": settings.embedding_model,
+            "tts": settings.tts_model,
+        },
+        "configured": {
+            "gemini_api_key": bool(settings.gemini_api_key),
+            "mcp_token": bool(settings.mcp_token),
+        },
+    }
 
 
 @app.get("/")

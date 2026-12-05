@@ -1074,3 +1074,46 @@ details p { margin: 6px 0 0; font-size: 13px; }
 @media (prefers-reduced-motion: reduce) {
   .seq.flash, .wave i { animation: none; transition: none; }
 }
+
+/* ---------- ScrumBridge F2 + F4+ Signal Lanes Extensions ---------- */
+.sb-meet-grid {
+  display: grid;
+  grid-template-columns: minmax(290px, 1fr) minmax(360px, 1.35fr) minmax(270px, 0.95fr);
+  gap: 14px;
+  align-items: start;
+}
+@container (max-width: 1080px) {
+  .sb-meet-grid { grid-template-columns: 1fr; }
+}
+.sb-scroll { max-height: 360px; overflow-y: auto; }
+.sb-row { display: flex; gap: 6px; align-items: center; }
+.sb-row input, .sb-select, .sb-details textarea {
+  font: 13px/1.4 var(--f);
+  color: var(--ink);
+  background: #FFFFFF;
+  border: 1px solid var(--ln);
+  border-radius: 6px;
+  padding: 7px 10px;
+}
+.sb-row input { flex: 1; }
+.sb-details { margin-top: 8px; }
+.sb-details summary { cursor: pointer; font-size: 12px; color: var(--mu); margin-bottom: 6px; }
+.sb-details textarea { width: 100%; margin-bottom: 6px; }
+.sb-dock { padding: 10px 14px; border-top: 1px solid var(--ln); background: var(--pn2); }
+.sb-tag { font-size: 10px; text-transform: uppercase; padding: 1px 5px; border-radius: 4px; background: var(--pn2); border: 1px solid var(--ln); color: var(--mu); font-weight: 500; }
+.sb-interim { padding: 6px 14px; font-size: 12px; color: var(--me); background: rgba(139, 92, 246, .06); border-bottom: 1px solid var(--ln); }
+.sb-graph-card { overflow: hidden; }
+.sb-svg-wrap { background: #FAFAFA; padding: 8px; overflow-x: auto; }
+.sb-svg-wrap svg { width: 100%; height: auto; display: block; }
+.sb-inspector { padding: 9px 14px; border-top: 1px solid var(--ln); background: #FFFFFF; font-size: 12px; color: var(--mu); }
+.sb-reply { padding: 10px 12px; border-radius: 8px; background: rgba(139, 92, 246, .07); border: 1px solid rgba(139, 92, 246, .28); font-size: 13px; line-height: 1.45; }
+.sb-flag { display: grid; gap: 5px; }
+.sb-flag-top { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--mu); }
+.sb-flag-acts { display: flex; gap: 5px; flex-wrap: wrap; }
+.sb-xs { padding: 3px 8px !important; font-size: 11px !important; min-height: 24px !important; }
+.sb-cov-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--ln); font-size: 12.5px; }
+.sb-recall-box { padding: 10px; border-radius: 8px; background: var(--pn2); border: 1px solid var(--ln); display: grid; gap: 6px; }
+.sb-recall-hit { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; flex-wrap: wrap; }
+.sb-mem-ent.superseded { opacity: 0.6; }
+.sb-mem-ent.disputed { background: rgba(229, 72, 77, .05); }
+.sb-triple-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; padding: 5px 8px; border-radius: 6px; background: var(--pn2); border: 1px solid var(--ln); }
