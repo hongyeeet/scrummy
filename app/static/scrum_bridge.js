@@ -140,8 +140,8 @@
 
     let seed = 3;
     const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    const bars = Array.from({ length: 28 }, () => {
-      const h = S.recording ? Math.round(8 + rand() * (S.speaking ? 38 : 26)) : 4;
+    const bars = Array.from({ length: 34 }, () => {
+      const h = S.recording ? Math.round(16 + rand() * (S.speaking ? 68 : 48)) : 8;
       return `<i style="height:${h}px"></i>`;
     }).join('');
 
@@ -252,21 +252,21 @@
       </div>
 
       <div class="g2">
-        <!-- LEFT: Calling Agent + Live Transcript / Agenda Tabs -->
+        <!-- LEFT COLUMN: Big Voice UI (top) + Live Transcript (bottom) -->
         <div class="stackv">
-          <div class="pn stage">
+          <div class="pn stage sb-voice-stage">
             <div id="live-wave" class="wave${!S.recording ? ' off' : S.speaking ? ' alert' : ''}">${bars}</div>
-            <span class="chip" style="font-size:13.5px;color:${statusCol}">
+            <span class="chip" style="color:${statusCol}">
               <span class="dot" style="--c:${statusCol}"></span>${esc(statusText)}
             </span>
             <div class="chips" style="justify-content:center">
               ${
                 !inCall
-                  ? `<button class="btn" data-sb="start-call">Start Voice Call</button>`
-                  : `<button class="btn${S.recording ? ' gh' : ''}" data-sb="toggle-mic">
+                  ? `<button class="btn sb-call-btn" data-sb="start-call">Start Voice Call</button>`
+                  : `<button class="btn sb-call-btn${S.recording ? ' gh' : ''}" data-sb="toggle-mic">
                        ${S.recording ? 'Mute Mic' : 'Unmute Mic'}
                      </button>
-                     <button class="btn gh" data-sb="lead-next">Ask Agent to Lead</button>`
+                     <button class="btn gh sb-call-btn" data-sb="lead-next">Ask Agent to Lead</button>`
               }
             </div>
             <div class="sb-speaker-inline">
@@ -278,37 +278,36 @@
 
           <div class="pn tr">
             <div class="h">
-              <div class="chips">
-                <button class="fch${S.meetTab === 'transcript' ? ' on' : ''}" data-sb="meet-tab" data-val="transcript">
-                  Live Transcript (${S.transcript.length})
-                </button>
-                <button class="fch${S.meetTab === 'agenda' ? ' on' : ''}" data-sb="meet-tab" data-val="agenda">
-                  Agenda (${S.agendaItems.filter((a) => !a.covered).length} pending)
-                </button>
-              </div>
+              <span>Live Transcript <small>(${S.transcript.length} turns)</small></span>
               <small>silent unless addressed or CRITICAL/HIGH</small>
             </div>
             ${S.interim ? `<div class="sb-interim">Listening: ${esc(S.interim)}</div>` : ''}
-            ${
-              S.meetTab === 'transcript'
-                ? `<div id="sb-transcript-body" class="sb-scroll" style="padding:12px 14px">${transcriptHtml}</div>`
-                : `<div class="sb-scroll" style="padding:10px 14px;display:grid;gap:8px">${agendaHtml}</div>`
-            }
+            <div id="sb-transcript-body" class="sb-scroll" style="padding:12px 14px">${transcriptHtml}</div>
           </div>
         </div>
 
-        <!-- RIGHT: 4 Clearly Colour-Labeled Flag Buckets -->
-        <div class="pn rail">
-          <div class="h">Live Detected Flags <small>Decision 1 · colour-coded</small></div>
-          <div class="sb-buckets-stack">${railHtml}</div>
+        <!-- RIGHT COLUMN: Agenda (top) + 4 Colour-Labeled Live Detected Flags (bottom) -->
+        <div class="stackv">
+          <div class="pn">
+            <div class="h">
+              <span>Standup Agenda <small>${S.agendaItems.filter((a) => !a.covered).length} pending</small></span>
+              <button class="btn gh sb-xs" data-sb="lead-next" ${inCall ? '' : 'disabled'}>Lead Next</button>
+            </div>
+            <div class="sb-scroll" style="padding:10px 14px;display:grid;gap:8px;max-height:310px">${agendaHtml}</div>
+          </div>
+
+          <div class="pn rail">
+            <div class="h">Live Detected Flags <small>Decision 1 · colour-coded</small></div>
+            <div class="sb-buckets-stack">${railHtml}</div>
+          </div>
         </div>
       </div>`;
   }
 
   function mountMeeting() {
-    ensureInit().then(() => {
-      if (S.agendaItems.length && S.meetTab === 'agenda') rerender('meet');
-    });
+    if (!S.agendaItems.length) {
+      ensureInit().then(() => rerender('meet'));
+    }
   }
 
   /* ==================== F4+ SEMANTIC & ONTOLOGY MEMORY ==================== */

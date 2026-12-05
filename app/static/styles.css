@@ -1118,8 +1118,31 @@ details p { margin: 6px 0 0; font-size: 13px; }
 .sb-mem-ent.disputed { background: rgba(229, 72, 77, .05); }
 .sb-triple-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; padding: 5px 8px; border-radius: 6px; background: var(--pn2); border: 1px solid var(--ln); }
 
-/* Voice-First Meeting Room: Colour-Labeled Flag Buckets & Agenda */
-.sb-speaker-inline { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; padding-top: 4px; }
+/* Voice-First Meeting Room: Hero Voice Stage, Colour-Labeled Flag Buckets & Agenda */
+.sb-voice-stage {
+  min-height: 310px;
+  padding: 36px 26px !important;
+  gap: 18px !important;
+  justify-content: center;
+}
+.sb-voice-stage .wave {
+  height: 88px;
+  gap: 6px;
+}
+.sb-voice-stage .wave i {
+  width: 6px;
+  border-radius: 999px;
+}
+.sb-voice-stage .chip {
+  font-size: 15px !important;
+  padding: 7px 16px;
+}
+.sb-voice-stage .sb-call-btn {
+  padding: 11px 22px;
+  font-size: 14.5px;
+  min-height: 44px;
+}
+.sb-speaker-inline { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; }
 .sb-buckets-stack { padding: 12px 14px; display: grid; gap: 12px; }
 .sb-bucket { border: 1px solid var(--ln); border-radius: 9px; overflow: hidden; background: #FFFFFF; }
 .sb-bucket-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; font-weight: 650; font-size: 13px; border-bottom: 1px solid var(--ln); }
