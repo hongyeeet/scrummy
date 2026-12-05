@@ -66,17 +66,27 @@
     }
   }
 
-  async function ensureInit() {
-    if (!S.members.length) {
+  async function ensureInit(force = false) {
+    if (force || !S.members.length) {
       try {
+        const coveredMap = new Map(S.agendaItems.map((a) => [a.id, a.covered]));
         const [ctx, backlog] = await Promise.all([api('/api/context'), api('/api/backlog')]);
         S.members = ctx.members || [];
         S.memVersion = ctx.memory_version || 0;
         buildAgendaFromBacklog(ctx, backlog);
+        S.agendaItems.forEach((item) => {
+          if (coveredMap.has(item.id)) item.covered = coveredMap.get(item.id);
+        });
       } catch (e) {
         console.warn('ScrumBridge init skipped:', e);
       }
     }
+  }
+
+  async function refreshContext() {
+    await Promise.all([ensureInit(true), fetchMemoryData()]);
+    rerender('meet');
+    rerender('mem');
   }
 
   function buildAgendaFromBacklog(ctx, backlog) {
@@ -825,6 +835,8 @@
       const res = await api(`/api/meetings/${S.meetingId}/end`, { method: 'POST' });
       S.agentReply = `Meeting Recap: ${res.summary.spoken_recap}`;
       S.meetingId = null;
+      await fetchMemoryData();
+      window.__scrummyReloadState?.();
       rerender('meet');
     } else if (act === 'toggle-mic') {
       if (S.recording) stopMic(); else await startMic();
@@ -857,6 +869,7 @@
       const idx = S.flags.findIndex((x) => x.id === val);
       if (idx >= 0) S.flags[idx] = res.flag;
       if (res.knowledge_graph) S.graph = res.knowledge_graph;
+      await fetchMemoryData();
       rerender('meet');
     } else if (act === 'mem-status') {
       S.memStatusFilter = val; await fetchMemoryData(); rerender('mem');
@@ -919,5 +932,6 @@
     renderMemory,
     mountMemory,
     fetchMemoryData,
+    refreshContext,
   };
 })();

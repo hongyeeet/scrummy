@@ -5,7 +5,6 @@
     meet: '<rect x="8" y="2" width="6" height="11" rx="3"/><path d="M4 11a7 7 0 0014 0M11 18v3"/>',
     mem: '<path d="M5 4h12M5 9h12M5 14h8M5 19h6"/>',
     agents: '<path d="M8 6l-5 5 5 5M14 6l5 5-5 5"/>',
-    check: '<path d="M11 2l7 3v6c0 5-3 8-7 9-4-1-7-4-7-9V5z"/><path d="M8 11l2 2 4-4"/>',
   };
 
   const PAGES = [
@@ -14,14 +13,12 @@
     ['meet', 'Meeting Room'],
     ['mem', 'Memory Timeline'],
     ['agents', 'Agents & MCP'],
-    ['check', 'Checker Gate'],
   ];
 
   const ACTORS = {
     human: { label: 'Human', token: 'hu' },
     meet: { label: 'Meeting Agent', token: 'me' },
     mcp: { label: 'MCP Agent', token: 'mc' },
-    check: { label: 'Checker', token: 'ck' },
   };
 
   const COLUMNS = [
@@ -43,27 +40,47 @@
     blocker: 'crit',
     progress: 'ok',
     override: 'warn',
-    check: 'ck',
+    fact: 'hu',
+    profile: 'me',
   };
 
-  const PILL_COLORS = {
-    pass: 'ok',
-    warn: 'warn',
-    fail: 'crit',
-  };
+  const STARTER_PROMPTS = [
+    {
+      title: '4-Hour Hackathon MVP',
+      desc: 'Fast-paced build with voice standup, API & demo',
+      text: 'We are building an AI study planner web app for our 4-hour hackathon (deadline: today 6:00 PM). Team: Maya (Frontend/UX), Liam (Backend/API), Chloe (AI/QA). Key deliverables:\n- Design clean onboarding and schedule UI\n- Build FastAPI backend with Gemini task scheduling\n- Add calendar export and live demo polish',
+    },
+    {
+      title: '2-Week Product Sprint',
+      desc: 'Full-stack feature release with clear dependencies',
+      text: 'Two-week sprint to launch team billing & usage analytics by Fri 18 Dec. Team: Priya (Backend), Noah (Frontend), Sam (Data/Infra). Scope:\n- Usage metering pipeline and API endpoints\n- Billing dashboard charts and export\n- Stripe webhook integration and QA',
+    },
+    {
+      title: 'API Migration & Launch',
+      desc: 'Zero-downtime rollout with standup tracking',
+      text: 'Migrate our legacy REST API to Cloud Run with zero downtime by next Wednesday. Team: Alex (Infra), Dana (Backend). Milestones:\n- Containerize service and add /healthz endpoint\n- Mirror traffic and benchmark latency\n- Cut over DNS and monitor error budgets',
+    },
+  ];
 
   const UI = {
     page: 'home',
     blockersOnly: false,
     memTypeFilter: 'all',
     memActorFilter: 'all',
-    checkerKind: 'PR',
     healthMs: null,
     healthOk: true,
     flashSeq: false,
     overlay: null, // null | { kind: 'cmd' | 'newTask' | 'override' | 'task', taskId?: string }
     cmdQuery: '',
     lastPage: 'home',
+    // Start page & persistent chat sidebar state
+    chatOpen: true,
+    chatDraft: '',
+    startDraft: '',
+    chatBusy: false,
+    uploadingDoc: false,
+    pendingDocIds: [],
+    chatError: '',
   };
 
   let DATA = null;
@@ -75,6 +92,11 @@
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+
+  const formatChatText = (s) =>
+    esc(s)
+      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+      .replace(/`([^`]+)`/g, '<span class="mo">$1</span>');
 
   const icon = (k) => `<svg viewBox="0 0 22 22" aria-hidden="true">${ICONS[k]}</svg>`;
 
@@ -140,7 +162,6 @@
   async function loadState() {
     const res = await fetch('/api/state');
     DATA = await res.json();
-    UI.checkerKind = DATA.checker.selectedKind || 'PR';
   }
 
   async function apiPost(url, body, flash = true) {
@@ -149,13 +170,14 @@
       headers: { 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : '{}',
     });
-    if (!res.ok) return;
+    if (!res.ok) return null;
     const json = await res.json();
     if (json.state) {
       DATA = json.state;
       if (flash) triggerSeqFlash();
       render();
     }
+    return json;
   }
 
   async function apiPatch(url, body) {
@@ -164,13 +186,15 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!res.ok) return;
+    if (!res.ok) return null;
     const json = await res.json();
     if (json.state) {
       DATA = json.state;
       triggerSeqFlash();
       render();
+      window.ScrumBridge?.refreshContext?.();
     }
+    return json;
   }
 
   function triggerSeqFlash() {
@@ -180,6 +204,288 @@
       const el = document.querySelector('.seq');
       if (el) el.classList.remove('flash');
     }, 950);
+  }
+
+  /* ---------- File Reading & Upload Helpers ---------- */
+  function readFilePayload(file) {
+    return new Promise((resolve, reject) => {
+      const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+      if (isPdf) {
+        reader.onload = () => {
+          const dataUrl = String(reader.result || '');
+          const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+          resolve({ filename: file.name, content: b64, is_base64: true, content_type: file.type || 'application/pdf' });
+        };
+        reader.readAsDataURL(file);
+      } else {
+        reader.onload = () => {
+          resolve({ filename: file.name, content: String(reader.result || ''), is_base64: false, content_type: file.type || 'text/plain' });
+        };
+        reader.readAsText(file);
+      }
+    });
+  }
+
+  async function uploadFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    UI.uploadingDoc = true;
+    UI.chatError = '';
+    render();
+    try {
+      for (const f of files) {
+        const payload = await readFilePayload(f);
+        const res = await fetch('/api/chat/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error(errText || `Upload failed for ${f.name}`);
+        }
+        const json = await res.json();
+        if (json.state) DATA = json.state;
+        if (json.document?.id && !UI.pendingDocIds.includes(json.document.id)) {
+          UI.pendingDocIds.push(json.document.id);
+        }
+      }
+      triggerSeqFlash();
+      window.ScrumBridge?.refreshContext?.();
+    } catch (err) {
+      UI.chatError = err.message || 'Could not upload document';
+    } finally {
+      UI.uploadingDoc = false;
+      render();
+    }
+  }
+
+  async function sendChatMessage(mode, rawText) {
+    const text = (rawText || '').trim();
+    if (!text || UI.chatBusy) return;
+    UI.chatBusy = true;
+    UI.chatError = '';
+    if (mode === 'start') UI.startDraft = '';
+    else UI.chatDraft = '';
+    render();
+
+    try {
+      const res = await fetch('/api/chat/message', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: text,
+          mode,
+          doc_ids: UI.pendingDocIds,
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const json = await res.json();
+      if (json.state) DATA = json.state;
+      UI.pendingDocIds = [];
+      if (mode === 'start') {
+        UI.page = 'home';
+        UI.chatOpen = true;
+      }
+      triggerSeqFlash();
+      window.ScrumBridge?.refreshContext?.();
+    } catch (err) {
+      UI.chatError = err.message || 'Scrummy could not process that message.';
+    } finally {
+      UI.chatBusy = false;
+      render();
+      scrollChatToBottom();
+    }
+  }
+
+  function scrollChatToBottom() {
+    requestAnimationFrame(() => {
+      const el = document.getElementById('chat-msgs');
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+  }
+
+  /* ---------- Start Page (ChatGPT-style Project Intake) ---------- */
+  function renderStartPage() {
+    const docs = DATA.documents || [];
+    const docChips = docs.length
+      ? `<div class="doc-chips">
+           ${docs
+             .map(
+               (d) => `
+               <span class="doc-chip" title="${esc(d.summary || d.filename)}">
+                 <span>📄</span>
+                 <span class="doc-name">${esc(d.filename)}</span>
+               </span>`
+             )
+             .join('')}
+         </div>`
+      : '';
+
+    return `
+      <header class="start-top">
+        <div class="brand" style="padding:0"><i></i>Scrummy</div>
+        <div class="chips">
+          <span class="chip" title="FastAPI /healthz status">
+            <span class="dot" style="--c:${UI.healthOk ? 'var(--ok)' : 'var(--crit)'}"></span>
+            /healthz <b>${UI.healthOk ? 'ok' : 'down'}</b>
+          </span>
+          <button class="btn gh" data-act="enterWorkspace">Open existing workspace →</button>
+        </div>
+      </header>
+      <main class="start-main">
+        <div class="start-wrap">
+          <div class="start-hero">
+            <span class="start-kicker">Gemini 4 Argon · Live Standup · Shared Memory</span>
+            <h1>What are we building today?</h1>
+            <p>
+              Describe your project, team, and deadline like a normal chat — and attach team documents (PRDs, specs, notes).
+              Scrummy splits the work into tasks, keeps this chat docked in your workspace, and maintains everything through Daily Standups &amp; Shared Memory.
+            </p>
+          </div>
+
+          <div class="start-composer" id="start-dropzone">
+            ${docChips}
+            <textarea
+              id="start-prompt"
+              placeholder="Example: We're building a mobile checkout redesign due Friday. Team: Maya (Frontend), Liam (Backend). Split the PRD into sprint tasks with dependencies..."
+              ${UI.chatBusy ? 'disabled' : ''}
+            >${esc(UI.startDraft)}</textarea>
+            ${UI.chatError ? `<div style="color:var(--crit);font-size:12.5px">${esc(UI.chatError)}</div>` : ''}
+            <div class="composer-bar">
+              <div class="chips">
+                <input id="start-file-in" type="file" multiple accept=".txt,.md,.csv,.json,.pdf" hidden />
+                <button type="button" class="btn gh sm" data-act="pickStartDocs" ${UI.uploadingDoc || UI.chatBusy ? 'disabled' : ''}>
+                  ${UI.uploadingDoc ? 'Uploading...' : '+ Upload team docs'}
+                </button>
+                <span class="mu" style="font-size:12px">.md, .txt, .csv, .json, .pdf</span>
+              </div>
+              <button type="button" class="btn" data-act="submitStart" ${UI.chatBusy ? 'disabled' : ''}>
+                ${UI.chatBusy ? 'Splitting tasks...' : 'Start & Split Tasks →'}
+              </button>
+            </div>
+          </div>
+
+          <div class="starter-grid">
+            ${STARTER_PROMPTS.map(
+              (sp, i) => `
+              <button type="button" class="starter-card" data-starter="${i}">
+                <b>${esc(sp.title)}</b>
+                <span>${esc(sp.desc)}</span>
+              </button>`
+            ).join('')}
+          </div>
+
+          <div class="start-flow-steps">
+            <span><b>1.</b> Enter project context</span>
+            <span>→</span>
+            <span><b>2.</b> Upload team docs</span>
+            <span>→</span>
+            <span><b>3.</b> Tasks split &amp; tracked in Daily Standup</span>
+            <span>→</span>
+            <span><b>4.</b> Maintained in Shared Memory</span>
+          </div>
+        </div>
+      </main>`;
+  }
+
+  /* ---------- Persistent Right-Hand Scrummy Chat Sidebar ---------- */
+  function renderChatSidebar() {
+    const msgs = DATA.chat || [];
+    const docs = DATA.documents || [];
+
+    const docsStrip = `
+      <div class="chat-docs-strip">
+        <span class="mu" style="font-size:11.5px;font-weight:600">Docs (${docs.length}):</span>
+        ${
+          docs.length
+            ? docs
+                .slice(0, 4)
+                .map(
+                  (d) =>
+                    `<span class="doc-chip" title="${esc(d.summary || d.filename)}">📄 <span class="doc-name">${esc(d.filename)}</span></span>`
+                )
+                .join('')
+            : '<span class="mu" style="font-size:11.5px">None uploaded yet</span>'
+        }
+      </div>`;
+
+    const firstOpenTask = DATA.tasks.find((t) => t.column !== 'done');
+    const splitSample = firstOpenTask ? `Split ${firstOpenTask.id} into smaller subtasks` : 'Add a new task for launch QA';
+
+    const msgsHtml = msgs.length
+      ? msgs
+          .map((m) => {
+            const atts = (m.attachments || []).length
+              ? `<div class="doc-chips" style="margin-bottom:4px">${m.attachments
+                  .map((a) => `<span class="doc-chip">📄 ${esc(a.filename)}</span>`)
+                  .join('')}</div>`
+              : '';
+            const acts = (m.actions || []).length
+              ? `<div class="cmsg-actions">${m.actions
+                  .map((a) => `<span class="cmsg-act-pill">✓ ${esc(a)}</span>`)
+                  .join('')}</div>`
+              : '';
+            return `
+              <div class="cmsg ${m.role}">
+                ${atts}
+                <div class="cmsg-bubble">${formatChatText(m.text)}</div>
+                ${acts}
+                <div class="cmsg-meta">
+                  <span>${m.role === 'user' ? 'You' : 'Scrummy'}</span>
+                  <span class="mo">${esc(m.time || '')}</span>
+                </div>
+              </div>`;
+          })
+          .join('')
+      : `
+        <div class="chat-empty">
+          <p><b>Scrummy Context &amp; Task Assistant</b><br/>Upload team docs, split tasks, or update sprint context — everything syncs with Shared Memory and Daily Standup.</p>
+          <div class="chat-quick-list">
+            <button type="button" class="chat-quick-btn" data-chat-quick="${esc(splitSample)}">✂️ ${esc(splitSample)}</button>
+            <button type="button" class="chat-quick-btn" data-chat-quick="What tasks are currently open or blocked?">🔍 What tasks are open or blocked?</button>
+            <button type="button" class="chat-quick-btn" data-chat-quick="Add a task to prepare the Friday demo walkthrough">➕ Add a task for demo walkthrough</button>
+          </div>
+        </div>`;
+
+    const busyHtml = UI.chatBusy
+      ? `<div class="cmsg assistant"><div class="cmsg-bubble" style="color:var(--mu)">Scrummy is updating tasks &amp; memory...</div></div>`
+      : '';
+
+    return `
+      <aside class="chat-side" aria-label="Scrummy Chat Sidebar">
+        <div class="chat-head">
+          <div class="chat-head-title">
+            <b><span class="dot" style="--c:var(--me)"></span>Scrummy Chat</b>
+            <small>Context, team docs &amp; task splitting</small>
+          </div>
+          <button type="button" class="btn gh sm" data-act="toggleChat" title="Collapse chat sidebar">Hide</button>
+        </div>
+        ${docsStrip}
+        <div class="chat-msgs" id="chat-msgs">
+          ${msgsHtml}
+          ${busyHtml}
+        </div>
+        <div class="chat-comp" id="sidebar-dropzone">
+          ${UI.chatError ? `<div style="color:var(--crit);font-size:12px">${esc(UI.chatError)}</div>` : ''}
+          <textarea
+            id="sidebar-chat-input"
+            placeholder="Give context, ask to split a task (e.g. 'Split T-1'), or upload docs..."
+            ${UI.chatBusy ? 'disabled' : ''}
+          >${esc(UI.chatDraft)}</textarea>
+          <div class="chat-comp-bar">
+            <input id="sidebar-file-in" type="file" multiple accept=".txt,.md,.csv,.json,.pdf" hidden />
+            <button type="button" class="btn gh sm" data-act="pickSidebarDocs" ${UI.uploadingDoc || UI.chatBusy ? 'disabled' : ''}>
+              ${UI.uploadingDoc ? 'Uploading...' : '+ Doc'}
+            </button>
+            <button type="button" class="btn sm" data-act="sendSidebarChat" ${UI.chatBusy ? 'disabled' : ''}>
+              ${UI.chatBusy ? 'Sending...' : 'Send'}
+            </button>
+          </div>
+        </div>
+      </aside>`;
   }
 
   /* ---------- Persistent Shell ---------- */
@@ -195,14 +501,16 @@
             </button>`
         ).join('')}
         <div class="foot">
+          <button class="btn gh sm" style="width:100%;justify-content:center;margin-bottom:10px" data-act="goStart">
+            ← Start Page
+          </button>
           <div class="actor-legend" aria-label="Actor colour legend">
             <span><i class="dot" style="--c:var(--hu)"></i>Human</span>
             <span><i class="dot" style="--c:var(--me)"></i>Meeting</span>
             <span><i class="dot" style="--c:var(--mc)"></i>MCP</span>
-            <span><i class="dot" style="--c:var(--ck)"></i>Checker</span>
           </div>
           ${connectedCount} of ${DATA.agents.length} agents live<br />
-          Sprint ends ${esc(DATA.sprint.ends)}
+          Target: ${esc(DATA.sprint.ends)}
         </div>
       </nav>`;
   }
@@ -229,10 +537,14 @@
         </span>
         <button class="chip clickable" data-p="meet" title="Open Meeting Room">
           <span class="dot" style="--c:${micState[1]}"></span>
-          Meeting <b>${micState[0]}</b>
+          Standup <b>${micState[0]}</b>
         </button>
         <button class="chip clickable seq${UI.flashSeq ? ' flash' : ''}" data-p="mem" title="View Memory Timeline">
           mem <b>#${DATA.seq}</b>
+        </button>
+        <button class="chip clickable chat-toggle${UI.chatOpen ? ' on' : ''}" data-act="toggleChat" title="Toggle Scrummy Chat Sidebar">
+          <span class="dot" style="--c:var(--me)"></span>
+          <b>Scrummy Chat</b>
         </button>
       </header>`;
   }
@@ -348,7 +660,7 @@
                     </div>
                   </div>
                   <div style="font-weight:600">${esc(task.title)}</div>
-                  <div class="card-prog" title="Auto-updated via MCP report_progress">
+                  <div class="card-prog" title="Progress tracked via standup & MCP">
                     <div class="pct-bar"><i style="width:${pct}%;--c:${progressColor(task)}"></i></div>
                     <span>${pct}%</span>
                   </div>
@@ -367,7 +679,7 @@
         <div class="chips">
           <button class="btn" data-open="newTask">+ New task</button>
           <button class="btn gh${UI.blockersOnly ? ' active' : ''}" data-act="toggleBlockers">Blockers (${blockers.length})</button>
-          <button class="btn gh" data-p="meet">Join meeting</button>
+          <button class="btn gh" data-p="meet">Daily Standup</button>
         </div>
       </div>
 
@@ -385,12 +697,13 @@
 
   /* ---------- 2. Team Matching (F1) ---------- */
   function renderTeam() {
-    const fm = DATA.fitMatrix;
+    const fm = DATA.fitMatrix || { tasks: [], scores: [], bestIndices: [] };
     const matrixRows = DATA.people
       .map((p, i) => {
-        const cells = fm.scores[i]
+        const rowScores = fm.scores?.[i] || [];
+        const cells = rowScores
           .map((v, j) => {
-            const isBest = DATA.sprint.assigned && fm.bestIndices[j] === i;
+            const isBest = DATA.sprint.assigned && fm.bestIndices?.[j] === i;
             return `<td><div class="cell${isBest ? ' best' : ''}" style="background:color-mix(in srgb,#3B82F6 ${Math.round(
               v * 70
             )}%,transparent);color:${v > 0.7 ? '#fff' : 'var(--ink)'}">${v.toFixed(2)}</div></td>`;
@@ -418,19 +731,21 @@
       })
       .join('');
 
-    const overridesHtml = DATA.overrides
-      .map(
-        (o) => `
-        <div class="li">
-          ${avatar(o.initials)}
-          <div class="grow">
-            <b>${esc(o.title)}</b>
-            <div class="mu" style="font-size:13px">${esc(o.reason)}</div>
-          </div>
-          <span class="mo mu">${esc(o.time)}</span>
-        </div>`
-      )
-      .join('');
+    const overridesHtml = DATA.overrides.length
+      ? DATA.overrides
+          .map(
+            (o) => `
+            <div class="li">
+              ${avatar(o.initials)}
+              <div class="grow">
+                <b>${esc(o.title)}</b>
+                <div class="mu" style="font-size:13px">${esc(o.reason)}</div>
+              </div>
+              <span class="mo mu">${esc(o.time)}</span>
+            </div>`
+          )
+          .join('')
+      : '<p class="mu" style="margin:0;font-size:13px">No manual overrides logged yet.</p>';
 
     const overloaded = DATA.people.filter((p) => p.capacity > 80).map((p) => p.name.split(' ')[0]);
 
@@ -449,7 +764,7 @@
             <div class="scroll">
               <table>
                 <thead>
-                  <tr><th></th>${fm.tasks.map((t) => `<th>${esc(t)}</th>`).join('')}</tr>
+                  <tr><th></th>${(fm.tasks || []).map((t) => `<th>${esc(t)}</th>`).join('')}</tr>
                 </thead>
                 <tbody>${matrixRows}</tbody>
               </table>
@@ -478,7 +793,7 @@
       </div>`;
   }
 
-  /* ---------- 3. Meeting Room (F2) ---------- */
+  /* ---------- 3. Meeting Room Fallback (F2) ---------- */
   function renderMeeting() {
     const m = DATA.meeting;
     const statusText = !m.micOn
@@ -546,9 +861,9 @@
       </div>`;
   }
 
-  /* ---------- 4. Memory Timeline (F4) ---------- */
+  /* ---------- 4. Memory Timeline Fallback (F4) ---------- */
   function renderMemory() {
-    const types = ['all', 'decision', 'blocker', 'progress', 'override', 'check'];
+    const types = ['all', 'decision', 'blocker', 'progress', 'override', 'fact'];
     const filtered = DATA.memory.filter((m) => {
       const matchType = UI.memTypeFilter === 'all' || m.type === UI.memTypeFilter;
       const matchActor = UI.memActorFilter === 'all' || m.actor === UI.memActorFilter;
@@ -716,91 +1031,6 @@
       </div>`;
   }
 
-  /* ---------- 6. Checker & Approval Gate (F5) ---------- */
-  function renderChecker() {
-    const kinds = ['Artifact', 'PR', 'Release'];
-    const target = DATA.checker.targets[UI.checkerKind];
-    const passChecks = target.checks.filter((c) => c.status === 'pass').length;
-    const warnChecks = target.checks.filter((c) => c.status === 'warn').length;
-    const failChecks = target.checks.filter((c) => c.status === 'fail').length;
-    const passLenses = target.lenses.filter((l) => l.status === 'pass').length;
-    const warnLenses = target.lenses.filter((l) => l.status === 'warn').length;
-    const failLenses = target.lenses.filter((l) => l.status === 'fail').length;
-
-    const summaryLine = `Approver: ${target.approver} · Lenses: ${passLenses} pass${
-      warnLenses ? `, ${warnLenses} warn` : ''
-    }${failLenses ? `, ${failLenses} fail` : ''} · Checks: ${passChecks} pass${
-      warnChecks ? `, ${warnChecks} warn` : ''
-    }${failChecks ? `, ${failChecks} fail` : ''}`;
-
-    return `
-      <div class="ttl">
-        <h2>Checker &amp; Approval Gate</h2>
-        <div class="chips">
-          ${kinds
-            .map(
-              (k) =>
-                `<button class="fch${UI.checkerKind === k ? ' on' : ''}" data-kind="${k}">${k}</button>`
-            )
-            .join('')}
-          <span class="chip"><b>${esc(target.label)}</b></span>
-        </div>
-      </div>
-
-      <div class="g2">
-        <div class="stackv">
-          <div class="pn">
-            <div class="h">Deterministic checks <small>${esc(target.subtitle)}</small></div>
-            <div class="list">
-              ${target.checks
-                .map(
-                  (c) => `
-                <div class="li">
-                  <span class="grow">${esc(c.label)}</span>
-                  <span class="pl" style="--c:var(--${PILL_COLORS[c.status]})">${esc(c.status)}</span>
-                </div>`
-                )
-                .join('')}
-            </div>
-          </div>
-
-          <div class="lens">
-            ${target.lenses
-              .map(
-                (l) => `
-              <div class="pn">
-                <div class="h" style="margin:0 0 6px">
-                  <span>${esc(l.name)}</span>
-                  <span class="pl" style="--c:var(--${PILL_COLORS[l.status]})">${esc(l.status)}</span>
-                </div>
-                <details${l.status !== 'pass' ? ' open' : ''}>
-                  <summary>Argon rationale</summary>
-                  <p>${esc(l.rationale)}</p>
-                </details>
-              </div>`
-              )
-              .join('')}
-          </div>
-        </div>
-
-        <div class="pn" style="display:grid;gap:10px">
-          <div class="h">Human approval gate <small>${actorBadge('check')}</small></div>
-          <div class="mu" style="font-size:13px">${esc(target.commit)}</div>
-          <div class="hash">${esc(target.hash)}</div>
-          <div class="mu" style="font-size:13px">${esc(summaryLine)}</div>
-          ${
-            target.approved
-              ? `
-                <div style="display:grid;place-items:center;gap:6px;padding:10px 0">
-                  <span class="pl" style="--c:var(--ok);font-size:14px;padding:5px 14px">✓ Approved</span>
-                  <span class="mu" style="font-size:13px">Attestation written to memory #${target.approvedSeq}</span>
-                </div>`
-              : `<button class="btn" data-act="approve">Approve &amp; sign</button>`
-          }
-        </div>
-      </div>`;
-  }
-
   /* ---------- Overlays: Command Palette, Task Drawer, Modals ---------- */
   function renderOverlay() {
     const root = document.getElementById('overlay-root');
@@ -820,6 +1050,23 @@
             render();
           },
         })),
+        {
+          label: UI.chatOpen ? 'Hide Scrummy Chat Sidebar' : 'Open Scrummy Chat Sidebar',
+          hint: 'Chat',
+          action: () => {
+            UI.chatOpen = !UI.chatOpen;
+            UI.overlay = null;
+            render();
+          },
+        },
+        {
+          label: 'Return to Start Page',
+          hint: 'Intake',
+          action: async () => {
+            UI.overlay = null;
+            await apiPost('/api/chat/reset', {}, false);
+          },
+        },
         {
           label: 'Create a new task',
           hint: 'Project Home',
@@ -952,6 +1199,7 @@
           dependsOn: dep ? [dep] : [],
           notes: fd.get('notes'),
         });
+        window.ScrumBridge?.refreshContext?.();
       };
       return;
     }
@@ -969,7 +1217,7 @@
             </div>
             <div class="field">
               <label for="ov-title">Change</label>
-              <input id="ov-title" name="title" required placeholder="e.g. Moved T-27 from Chloe to Dev" />
+              <input id="ov-title" name="title" required placeholder="e.g. Moved T-2 from Chloe to Dev" />
             </div>
             <div class="field">
               <label for="ov-reason">Reason</label>
@@ -1043,14 +1291,14 @@
                 <div class="mcp-prog-top">
                   <span style="display:inline-flex;align-items:center;gap:6px;font-weight:500">
                     <span class="dot" style="--c:var(--mc)"></span>
-                    MCP completion
+                    Task completion
                   </span>
                   <span class="mcp-prog-pct">${pct}%</span>
                 </div>
                 <div class="pct-bar" style="height:7px">
                   <i style="width:${pct}%;--c:${progressColor(task)}"></i>
                 </div>
-                <span class="mu" style="font-size:12px">Auto-updated by coding agents via <span class="mo">/mcp</span></span>
+                <span class="mu" style="font-size:12px">Updated via Daily Standup, Scrummy Chat &amp; <span class="mo">/mcp</span></span>
               </div>
 
               <div>
@@ -1082,24 +1330,24 @@
                       <div>${esc(m.text)}</div>
                     </div>`
                     )
-                    .join('') || '<p class="mu" style="margin:0;font-size:13px">No memory entries reference this feature yet.</p>'
+                    .join('') || '<p class="mu" style="margin:0;font-size:13px">No memory entries reference this task yet.</p>'
                 }
               </div>
             </div>
 
             <div class="drawer-foot">
               <button class="btn gh sm" id="td-block">${task.blocked ? 'Clear blocker' : 'Flag HIGH blocker'}</button>
-              <button class="btn sm" id="td-go-check">Open Checker Gate</button>
+              <button class="btn sm" id="td-split-chat">Split in Scrummy Chat</button>
             </div>
           </aside>
         </div>`;
 
       document.getElementById('td-block').onclick = () =>
         apiPatch(`/api/tasks/${task.id}`, { blocked: !task.blocked });
-      document.getElementById('td-go-check').onclick = () => {
+      document.getElementById('td-split-chat').onclick = () => {
         UI.overlay = null;
-        UI.page = 'check';
-        render();
+        UI.chatOpen = true;
+        sendChatMessage('sidebar', `Split ${task.id} into concrete subtasks with dependencies`);
       };
     }
   }
@@ -1110,7 +1358,7 @@
       clearInterval(waveTimer);
       waveTimer = null;
     }
-    if (UI.page === 'meet' && DATA?.meeting?.micOn) {
+    if (DATA?.hasStarted && UI.page === 'meet' && DATA?.meeting?.micOn) {
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       if (reduced) return;
       waveTimer = setInterval(() => {
@@ -1131,22 +1379,86 @@
     meet: () => (window.ScrumBridge ? window.ScrumBridge.renderMeeting() : renderMeeting()),
     mem: () => (window.ScrumBridge ? window.ScrumBridge.renderMemory() : renderMemory()),
     agents: renderAgents,
-    check: renderChecker,
   };
 
   window.__scrummyRerender = (targetPage) => {
     if (!targetPage || UI.page === targetPage) render();
   };
 
+  window.__scrummyReloadState = async () => {
+    await loadState();
+    render();
+  };
+
+  function bindChatInputs() {
+    const startTa = document.getElementById('start-prompt');
+    if (startTa) {
+      startTa.oninput = (e) => { UI.startDraft = e.target.value; };
+      startTa.onkeydown = (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          sendChatMessage('start', startTa.value);
+        }
+      };
+    }
+
+    const startFileIn = document.getElementById('start-file-in');
+    if (startFileIn) {
+      startFileIn.onchange = (e) => uploadFiles(e.target.files);
+    }
+
+    const startDrop = document.getElementById('start-dropzone');
+    if (startDrop) {
+      startDrop.ondragover = (e) => { e.preventDefault(); startDrop.classList.add('drag-over'); };
+      startDrop.ondragleave = () => startDrop.classList.remove('drag-over');
+      startDrop.ondrop = (e) => {
+        e.preventDefault();
+        startDrop.classList.remove('drag-over');
+        if (e.dataTransfer?.files?.length) uploadFiles(e.dataTransfer.files);
+      };
+    }
+
+    const sideTa = document.getElementById('sidebar-chat-input');
+    if (sideTa) {
+      sideTa.oninput = (e) => { UI.chatDraft = e.target.value; };
+      sideTa.onkeydown = (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          sendChatMessage('sidebar', sideTa.value);
+        }
+      };
+    }
+
+    const sideFileIn = document.getElementById('sidebar-file-in');
+    if (sideFileIn) {
+      sideFileIn.onchange = (e) => uploadFiles(e.target.files);
+    }
+  }
+
   function render() {
     if (!DATA) return;
     const app = document.getElementById('app');
+
+    if (!DATA.hasStarted) {
+      app.className = 'app is-start';
+      app.innerHTML = renderStartPage();
+      renderOverlay();
+      bindChatInputs();
+      syncWaveLoop();
+      return;
+    }
+
     const prevScroll = app.querySelector('.main')?.scrollTop || 0;
     const prevBoardScroll = app.querySelector('#kanban-board')?.scrollTop || 0;
+    const prevChatScroll = app.querySelector('#chat-msgs')?.scrollTop || 0;
+
+    app.className = UI.chatOpen ? 'app with-chat' : 'app';
     app.innerHTML =
       renderSidebar() +
       renderTopbar() +
-      `<main class="main${UI.page === 'home' ? ' home-locked' : ''}">${VIEWS[UI.page]()}</main>`;
+      `<main class="main${UI.page === 'home' ? ' home-locked' : ''}">${VIEWS[UI.page]()}</main>` +
+      (UI.chatOpen ? renderChatSidebar() : '');
+
     hoveredTaskId = null;
     if (UI.lastPage === UI.page) {
       const m = app.querySelector('.main');
@@ -1154,8 +1466,12 @@
       const b = app.querySelector('#kanban-board');
       if (b) b.scrollTop = prevBoardScroll;
     }
+    const cm = app.querySelector('#chat-msgs');
+    if (cm && prevChatScroll) cm.scrollTop = prevChatScroll;
+
     UI.lastPage = UI.page;
     renderOverlay();
+    bindChatInputs();
     syncWaveLoop();
     if (window.ScrumBridge) {
       if (UI.page === 'meet') window.ScrumBridge.mountMeeting();
@@ -1344,6 +1660,24 @@
       return;
     }
 
+    const starterBtn = e.target.closest('[data-starter]');
+    if (starterBtn) {
+      const idx = Number(starterBtn.dataset.starter);
+      const sp = STARTER_PROMPTS[idx];
+      if (sp) {
+        UI.startDraft = sp.text;
+        render();
+        document.getElementById('start-prompt')?.focus();
+      }
+      return;
+    }
+
+    const quickBtn = e.target.closest('[data-chat-quick]');
+    if (quickBtn) {
+      sendChatMessage('sidebar', quickBtn.dataset.chatQuick);
+      return;
+    }
+
     const depBtn = e.target.closest('[data-dep-jump]');
     if (depBtn && DATA.tasks.some((t) => t.id === depBtn.dataset.depJump)) {
       e.stopPropagation();
@@ -1359,7 +1693,7 @@
       return;
     }
 
-    const btn = e.target.closest('[data-p],[data-act],[data-ftype],[data-factor],[data-kind],[data-open]');
+    const btn = e.target.closest('[data-p],[data-act],[data-ftype],[data-factor],[data-open]');
     if (!btn) return;
 
     if (btn.dataset.p) {
@@ -1383,14 +1717,28 @@
       render();
       return;
     }
-    if (btn.dataset.kind) {
-      UI.checkerKind = btn.dataset.kind;
-      render();
-      return;
-    }
 
     const act = btn.dataset.act;
-    if (act === 'toggleBlockers') {
+    if (act === 'enterWorkspace') {
+      await apiPost('/api/chat/enter', {}, false);
+      window.ScrumBridge?.refreshContext?.();
+    } else if (act === 'goStart') {
+      await apiPost('/api/chat/reset', {}, false);
+    } else if (act === 'toggleChat') {
+      UI.chatOpen = !UI.chatOpen;
+      render();
+      if (UI.chatOpen) scrollChatToBottom();
+    } else if (act === 'pickStartDocs') {
+      document.getElementById('start-file-in')?.click();
+    } else if (act === 'pickSidebarDocs') {
+      document.getElementById('sidebar-file-in')?.click();
+    } else if (act === 'submitStart') {
+      const ta = document.getElementById('start-prompt');
+      sendChatMessage('start', ta ? ta.value : UI.startDraft);
+    } else if (act === 'sendSidebarChat') {
+      const ta = document.getElementById('sidebar-chat-input');
+      sendChatMessage('sidebar', ta ? ta.value : UI.chatDraft);
+    } else if (act === 'toggleBlockers') {
       UI.blockersOnly = !UI.blockersOnly;
       render();
     } else if (act === 'assign') {
@@ -1401,8 +1749,6 @@
       render();
     } else if (act === 'flag') {
       await apiPost('/api/meeting/flag');
-    } else if (act === 'approve') {
-      await apiPost('/api/checker/approve', { kind: UI.checkerKind });
     } else if (act === 'copyMcp') {
       const pre = document.getElementById('mcp-json');
       if (pre && navigator.clipboard) {
@@ -1416,7 +1762,7 @@
   });
 
   document.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && DATA?.hasStarted) {
       e.preventDefault();
       UI.overlay = UI.overlay?.kind === 'cmd' ? null : { kind: 'cmd' };
       UI.cmdQuery = '';
