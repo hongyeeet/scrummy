@@ -31,6 +31,7 @@
     mediaStream: null,
     processor: null,
     playCtx: null,
+    micPromise: null,
     nextPlayTime: 0,
     speechRec: null,
     // Memory F4+
@@ -147,7 +148,7 @@
       : S.speaking
       ? `ScrumMaster speaking · ${S.gateReason}`
       : S.recording
-      ? 'Live session · listening silently'
+      ? 'Live session · mic on'
       : 'Session active · mic muted';
     const statusCol = !inCall ? 'var(--mu)' : S.speaking ? 'var(--me)' : S.recording ? 'var(--ok)' : 'var(--hu)';
 
@@ -662,6 +663,22 @@
   // Backend reports mode 'gemini_live' (older builds sent 'gemini_4_live'); treat both as real Live audio.
   function isLiveMode() { return S.wsMode === 'gemini_live' || S.wsMode === 'gemini_4_live'; }
 
+  const MIC_CONSTRAINTS = { audio: { channelCount: 1, sampleRate: 16000, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+
+  // Called synchronously from the Start Session click (a user gesture): unlock speaker playback and
+  // request the mic immediately so the session is unmuted and the opening greeting can be heard.
+  function primeAudio() {
+    try {
+      if (!S.playCtx) S.playCtx = new AudioContext({ sampleRate: 24000 });
+      if (S.playCtx.state === 'suspended') S.playCtx.resume();
+      S.nextPlayTime = 0;
+    } catch (_) {}
+    if (!S.micPromise && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      S.micPromise = navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
+      S.micPromise.catch(() => { S.micPromise = null; });
+    }
+  }
+
   /* ==================== WEBSOCKET + WEBAUDIO (GEMINI 4 LIVE) ==================== */
   function connectWs(meetingId) {
     if (S.ws) S.ws.close();
@@ -726,8 +743,10 @@
     if (S.recording) return;
     // If backend is running in Gemini 4 Live mode, stream raw 16kHz PCM audio
     if (isLiveMode()) {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 16000 } });
+      const stream = await (S.micPromise || navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS));
+      S.micPromise = null;
       const ctx = new AudioContext({ sampleRate: 16000 });
+      if (ctx.state === 'suspended') await ctx.resume();
       const src = ctx.createMediaStreamSource(stream);
       const proc = ctx.createScriptProcessor(4096, 1, 1);
       proc.onaudioprocess = (ev) => {
@@ -786,6 +805,7 @@
 
   function stopMic() {
     S.recording = false;
+    S.micPromise = null;
     if (S.speechRec) { try { S.speechRec.stop(); } catch (_) {} S.speechRec = null; }
     if (S.ws && S.ws.readyState === WebSocket.OPEN && isLiveMode()) {
       S.ws.send(JSON.stringify({ type: 'audio_stream_end' }));
@@ -798,6 +818,7 @@
 
   function playPcm24k(b64) {
     if (!S.playCtx) S.playCtx = new AudioContext({ sampleRate: 24000 });
+    if (S.playCtx.state === 'suspended') S.playCtx.resume();
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -815,6 +836,7 @@
   /* ==================== ACTION DISPATCHER ==================== */
   async function handleAction(act, val) {
     if (act === 'start-call' || act === 'start-meeting') {
+      primeAudio();
       await ensureInit();
       const data = await api('/api/meetings', { method: 'POST', body: JSON.stringify({ title: 'Live Sprint Standup' }) });
       S.meetingId = data.meeting.id;

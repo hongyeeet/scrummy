@@ -221,3 +221,25 @@ def test_semantic_recall_ontology_and_auto_supersede():
     finally:
         if os.path.exists(path):
             os.unlink(path)
+
+
+def test_unassigned_task_roundtrip():
+    """A task can be created/updated with an empty assignee and stays Unassigned."""
+    import os
+
+    os.environ["GEMINI_API_KEY"] = ""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    client = TestClient(app)
+    created = client.post("/api/tasks", json={"title": "Nobody owns this yet", "assignee": ""})
+    assert created.status_code == 200, created.text
+    task = created.json()["task"]
+    assert task["assignee"] == ""
+
+    assigned = client.patch(f"/api/tasks/{task['id']}", json={"assignee": "JL"}).json()["task"]
+    assert assigned["assignee"] == "JL"
+
+    cleared = client.patch(f"/api/tasks/{task['id']}", json={"assignee": ""}).json()["task"]
+    assert cleared["assignee"] == ""

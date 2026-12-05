@@ -295,7 +295,7 @@ class SharedMemory:
                     "in <= 110 words based strictly on these active memory entries:\n\n"
                     + "\n".join(summary_lines)
                 )
-                generated, _ = gemini.call_argon_text(prompt, max_output_tokens=600)
+                generated, _ = gemini.call_argon_text(prompt, max_output_tokens=600, thinking_level="low", fast=True)
                 if generated.strip():
                     digest_text = generated
                 else:

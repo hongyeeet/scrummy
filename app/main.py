@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
@@ -20,6 +21,7 @@ from app.feature1 import (
     extract_text_from_upload,
     solve_even_todo_assignment,
 )
+from app.gemini_client import get_gemini_service
 from app.mcp_server import build_mcp_http_app, mcp_server
 from app.routers.chat_routes import router as chat_router
 from app.routers.mcp_routes import router as mcp_router
@@ -49,6 +51,8 @@ settings = get_settings()
 async def lifespan(_: FastAPI):
     rebuild_fit_matrix(reanalyze_profiles=False)
     sync_board_to_store(get_store(), STATE)
+    # Warm the Gemini embedding client in the background so the first chat message isn't slow.
+    asyncio.get_running_loop().run_in_executor(None, lambda: get_gemini_service().embed_text("warm up"))
     async with mcp_server.session_manager.run():
         yield
 
@@ -143,7 +147,7 @@ def get_state() -> dict[str, Any]:
 @app.post("/api/tasks")
 def create_task(payload: TaskCreate) -> dict[str, Any]:
     task_id = next_task_id("T")
-    assignee = payload.assignee.strip().upper() or (STATE["people"][0]["initials"] if STATE["people"] else "TM")
+    assignee = payload.assignee.strip().upper()  # empty string = Unassigned
     progress = payload.progress if payload.progress is not None else DEFAULT_COL_PROGRESS[payload.column]
     deps = [d for d in payload.dependsOn if any(t["id"] == d for t in STATE["tasks"])]
     task = {
@@ -186,8 +190,8 @@ def update_task(task_id: str, payload: TaskUpdate) -> dict[str, Any]:
             task["column"] = "done"
         changes.append(f"progress {payload.progress}%")
     if payload.assignee is not None and payload.assignee != task["assignee"]:
-        task["assignee"] = payload.assignee or (STATE["people"][0]["initials"] if STATE["people"] else "TM")
-        changes.append(f"assigned to {task['assignee']}")
+        task["assignee"] = payload.assignee.strip().upper()  # empty string = Unassigned
+        changes.append(f"assigned to {task['assignee']}" if task["assignee"] else "marked Unassigned")
     if payload.blocked is not None and payload.blocked != task["blocked"]:
         task["blocked"] = payload.blocked
         task["severity"] = "HIGH" if payload.blocked else None

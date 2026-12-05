@@ -1903,3 +1903,15 @@ details p { margin: 6px 0 0; font-size: 13px; }
     box-shadow: -8px 0 28px rgba(0, 0, 0, .14);
   }
 }
+
+/* Unassigned tasks */
+.av.unassigned {
+  background: transparent;
+  color: var(--mu, #9CA3AF);
+  border: 1.5px dashed currentColor;
+}
+.person-pill.unassigned,
+.assignee-dd.unassigned {
+  color: var(--mu, #9CA3AF);
+  font-style: italic;
+}

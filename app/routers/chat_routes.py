@@ -376,6 +376,8 @@ def _run_argon_plan(message: str, mode: str, docs: list[dict[str, Any]]) -> Scru
             schema_model=ScrummyChatPlan,
             system_instruction=system_instruction,
             max_output_tokens=1600,
+            thinking_level="low",  # chat planning doesn't need deep reasoning
+            fast=True,
         )
         return result  # type: ignore[return-value]
     except Exception as exc:

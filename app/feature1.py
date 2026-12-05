@@ -459,7 +459,7 @@ def compute_todo_fit_matrix(people: list[dict[str, Any]], tasks: list[dict[str, 
 
     assigned_indices: list[int] = []
     for j, task in enumerate(todo_tasks):
-        idx = next((i for i, p in enumerate(people) if p["initials"] == task.get("assignee")), 0)
+        idx = next((i for i, p in enumerate(people) if p["initials"] == task.get("assignee")), -1)  # -1 = unassigned
         assigned_indices.append(idx)
 
     return {

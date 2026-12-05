@@ -62,8 +62,12 @@ class GeminiService:
         return self._beta_client
 
     def get_live_client(self) -> genai.Client:
-        """Return client configured for Gemini 4 Live WebSocket sessions."""
-        return self.get_v1_client()
+        """Return client configured for Gemini Live WebSocket sessions.
+
+        google-genai >= 3 defaults Live to the `v1` endpoint, which 404s for these models;
+        the Live API is served on `v1beta`, so pin it explicitly.
+        """
+        return self.get_beta_client()
 
     def embed_text(self, text: str) -> list[float]:
         """Generate a semantic embedding vector via gemini-embedding-001."""
@@ -90,14 +94,18 @@ class GeminiService:
         system_instruction: str | None = None,
         max_output_tokens: int = 1024,
         previous_interaction_id: str | None = None,
+        thinking_level: str | None = None,
+        fast: bool = False,
     ) -> tuple[str, str | None]:
         """Call Gemini 4 Argon via Interactions API with capped output tokens and max 2 retries."""
         client = self.get_v1_client()
         kwargs: dict[str, Any] = {
-            "model": self._settings.argon_model,
+            "model": self._settings.fast_model if fast else self._settings.argon_model,
             "input": prompt,
             "generation_config": {"max_output_tokens": max_output_tokens + THINKING_HEADROOM},
         }
+        if thinking_level:
+            kwargs["generation_config"]["thinking_level"] = thinking_level
         if system_instruction:
             kwargs["system_instruction"] = system_instruction
         if previous_interaction_id:
@@ -112,6 +120,10 @@ class GeminiService:
             except Exception as exc:
                 last_err = exc
                 logger.warning("Argon call failed (attempt %d/3): %s", attempt + 1, exc)
+                if fast and kwargs["model"] != self._settings.argon_model:
+                    kwargs["model"] = self._settings.argon_model  # fast model unavailable -> use main model
+                if thinking_level and "thinking" in str(exc).lower():
+                    kwargs["generation_config"].pop("thinking_level", None)
                 if attempt < 2:
                     time.sleep(0.8 * (attempt + 1))
         raise RuntimeError(f"Gemini 4 Argon failed after retries: {last_err}")
@@ -122,6 +134,8 @@ class GeminiService:
         schema_model: type[BaseModel],
         system_instruction: str | None = None,
         max_output_tokens: int = 1200,
+        thinking_level: str | None = None,
+        fast: bool = False,
     ) -> BaseModel:
         """Call Gemini 4 Argon and validate structured JSON output against a Pydantic model."""
         schema_json = json.dumps(schema_model.model_json_schema(), indent=2)
@@ -132,11 +146,13 @@ class GeminiService:
         )
         client = self.get_v1_client()
         kwargs: dict[str, Any] = {
-            "model": self._settings.argon_model,
+            "model": self._settings.fast_model if fast else self._settings.argon_model,
             "input": strict_prompt,
             "response_format": schema_model.model_json_schema(),
             "generation_config": {"max_output_tokens": max_output_tokens + THINKING_HEADROOM},
         }
+        if thinking_level:
+            kwargs["generation_config"]["thinking_level"] = thinking_level
         if system_instruction:
             kwargs["system_instruction"] = system_instruction
 
@@ -155,6 +171,10 @@ class GeminiService:
             except Exception as exc:
                 last_err = exc
                 logger.warning("Argon JSON call failed (attempt %d/3): %s", attempt + 1, exc)
+                if fast and kwargs["model"] != self._settings.argon_model:
+                    kwargs["model"] = self._settings.argon_model  # fast model unavailable -> use main model
+                if thinking_level and "thinking" in str(exc).lower():
+                    kwargs["generation_config"].pop("thinking_level", None)
                 if attempt < 2:
                     time.sleep(0.8 * (attempt + 1))
         raise RuntimeError(f"Gemini 4 Argon structured call failed: {last_err}")

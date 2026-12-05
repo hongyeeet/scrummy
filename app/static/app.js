@@ -106,28 +106,30 @@
     return `<span class="bd" style="--c:var(--${a.token})">${a.label}</span>`;
   };
 
+  // Strict lookup: an empty/unknown assignee means the task is Unassigned (never fall back to person #1).
   const findPerson = (initials) =>
-    (DATA?.people || []).find((p) => p.initials === initials) || DATA?.people?.[0];
+    initials ? (DATA?.people || []).find((p) => p.initials === initials) || null : null;
 
   const avatar = (initials) => {
     const p = findPerson(initials);
-    if (!p) return '<span class="av" style="--c:#9CA3AF">?</span>';
+    if (!p) return '<span class="av unassigned" title="Unassigned">?</span>';
     return `<span class="av" style="--c:${p.color}" title="${esc(p.name)}">${esc(p.initials)}</span>`;
   };
 
   const personPill = (initials) => {
     const p = findPerson(initials);
-    if (!p) return '';
+    if (!p) return '<span class="person-pill unassigned" title="No one is assigned yet"><span class="av unassigned">?</span><span>Unassigned</span></span>';
     return `<span class="person-pill" style="--c:${p.color}" title="Assigned to ${esc(p.name)}">${avatar(p.initials)}<span>${esc(p.name)}</span></span>`;
   };
 
   const assigneeDropdown = (task) => {
     const p = findPerson(task.assignee);
-    const col = p ? p.color : '#3B82F6';
+    const col = p ? p.color : '#9CA3AF';
     return `
-      <span class="assignee-dd" style="--c:${col}" data-stop-card="1">
+      <span class="assignee-dd${p ? '' : ' unassigned'}" style="--c:${col}" data-stop-card="1">
         ${avatar(task.assignee)}
         <select data-card-assignee="${esc(task.id)}" aria-label="Change assignee for ${esc(task.id)}">
+          <option value=""${p ? '' : ' selected'}>Unassigned</option>
           ${DATA.people
             .map(
               (person) =>
@@ -1413,6 +1415,7 @@
             <div class="field">
               <label for="nt-assignee">Assignee</label>
               <select id="nt-assignee" name="assignee">
+                <option value="">Unassigned</option>
                 ${DATA.people.map((p) => `<option value="${p.initials}">${esc(p.name)} (${p.initials})</option>`).join('')}
               </select>
             </div>

@@ -11,6 +11,7 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -159,6 +160,8 @@ class LiveMeetingBridge:
         self._gate = InterjectionGate()
         self._settings = get_settings()
         self._input_buf: list[str] = []
+        # While the opening greeting plays, don't feed mic audio back in (echo would interrupt it).
+        self._kickoff_until: float = 0.0
 
     async def handle(self, ws: WebSocket) -> None:
         await ws.accept()
@@ -198,6 +201,7 @@ class LiveMeetingBridge:
 
                 # Initiate the standup immediately so Scrummy greets the team and starts talking
                 self._gate.open_for_reply("kickoff", duration_s=22.0)
+                self._kickoff_until = time.monotonic() + 25.0
                 await ws.send_json({"type": "gate", "speaking": True, "reason": "kickoff"})
                 await session.send_realtime_input(
                     text=(
@@ -231,6 +235,8 @@ class LiveMeetingBridge:
             mtype = msg.get("type")
 
             if mtype == "audio_chunk":
+                if time.monotonic() < self._kickoff_until:
+                    continue
                 pcm = base64.b64decode(msg["data"])
                 await session.send_realtime_input(
                     audio=types.Blob(data=pcm, mime_type="audio/pcm;rate=16000")
@@ -324,6 +330,7 @@ class LiveMeetingBridge:
                         })
 
             if getattr(content, "turn_complete", False):
+                self._kickoff_until = 0.0
                 await self._flush_input_transcript(ws, session)
                 if self._gate.is_open:
                     await ws.send_json({"type": "gate", "speaking": False, "reason": "turn_complete"})

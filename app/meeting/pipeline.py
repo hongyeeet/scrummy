@@ -503,7 +503,7 @@ class MeetingPipeline:
                 f"Silent members: {coverage['silent_members']}\n"
                 f"Recent decisions: {ctx['recent_decisions'][-5:]}\n"
             )
-            answer, _ = gemini.call_argon_text(prompt, max_output_tokens=180)
+            answer, _ = gemini.call_argon_text(prompt, max_output_tokens=180, thinking_level="low", fast=True)
         else:
             missing_titles = [t["title"] for t in coverage["missing_tasks"][:3]]
             answer = (

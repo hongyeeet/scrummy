@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     mcp_token: str = ""
     argon_model: str = "gemini-4-carbon"
+    # Faster model for latency-sensitive paths (chat, digest, quick Ask). Falls back to argon_model on error.
+    fast_model: str = "gemini-4-hydrogen"
     decision_model: str = "gemini-decision-1"
     live_model: str = "gemini-3.8-live"
     embedding_model: str = "gemini-embedding-001"
