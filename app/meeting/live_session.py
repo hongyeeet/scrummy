@@ -42,14 +42,16 @@ def _build_system_instruction(tools: ProjectTools, meeting_id: str) -> str:
         f"Open blockers: {json.dumps(blockers, default=str)[:1200]}\n"
         f"Recent decisions: {json.dumps([d.get('text') for d in decisions])[:800]}\n\n"
         "STRICT RULES:\n"
-        "1. Stay SILENT by default. Do NOT speak unless explicitly addressed as 'Scrum Master', "
+        "1. When prompted with [MEETING START], immediately greet the team warmly by name, "
+        "call out the top blocker or priority task, and ask who wants to give the first update (under 15 seconds).\n"
+        "2. After kickoff, stay SILENT by default. Do NOT speak unless explicitly addressed as 'Scrum Master' or 'Scrummy', "
         "prompted with [SYSTEM ALERT], or asked to lead/recap.\n"
-        "2. Keep every spoken reply concise: <= 15 seconds (under 40 words).\n"
-        "3. When someone is stuck or asks about a task, ALWAYS call your backlog/dependency tools "
+        "3. Keep every spoken reply concise: <= 15 seconds (under 40 words).\n"
+        "4. When someone is stuck or asks about a task, ALWAYS call your backlog/dependency tools "
         "(get_task_dependencies, get_blockers, get_backlog_status, get_member_tasks) so you name "
         "the exact upstream task and owner they depend on.\n"
-        "4. Remember who introduced themselves ('This is Ben speaking...') and address teammates by name.\n"
-        "5. Never hallucinate tasks or owners not in project memory."
+        "5. Remember who introduced themselves ('This is Ben speaking...') and address teammates by name.\n"
+        "6. Never hallucinate tasks or owners not in project memory."
     )
 
 
@@ -185,14 +187,26 @@ class LiveMeetingBridge:
             async with client.aio.live.connect(model=self._settings.live_model, config=config) as session:
                 await ws.send_json({
                     "type": "status",
-                    "mode": "gemini_4_live",
+                    "mode": "gemini_live",
                     "model": self._settings.live_model,
-                    "gate": "silent_default",
-                    "message": f"Connected to {self._settings.live_model} (silent by default).",
+                    "gate": "kickoff",
+                    "message": f"Connected to {self._settings.live_model} — Scrummy is kicking off the standup...",
                 })
 
                 recv_task = asyncio.create_task(self._from_gemini(ws, session))
                 send_task = asyncio.create_task(self._from_browser(ws, session))
+
+                # Initiate the standup immediately so Scrummy greets the team and starts talking
+                self._gate.open_for_reply("kickoff", duration_s=22.0)
+                await ws.send_json({"type": "gate", "speaking": True, "reason": "kickoff"})
+                await session.send_realtime_input(
+                    text=(
+                        "[MEETING START] Greet the team warmly as Scrummy, briefly mention the current "
+                        "top blocker or urgent task from the backlog, and invite the first teammate to share "
+                        "their update. Keep it natural and under 15 seconds."
+                    )
+                )
+
                 done, pending = await asyncio.wait(
                     {recv_task, send_task},
                     return_when=asyncio.FIRST_COMPLETED,
